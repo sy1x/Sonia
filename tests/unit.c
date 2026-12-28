@@ -57,7 +57,9 @@ static void memory_test(void) {
     }
     assert(!page_alloc());
     page_free(pages[10]);
-    assert(fs_create(fs_root(), "/tmp/x", "x") == NO_SPACE);
+    static char text[PAGE_SIZE + 1];
+    memset(text, 'x', PAGE_SIZE);
+    assert(fs_create(fs_root(), "/tmp/x", text) == NO_SPACE);
     assert(!fs_find(fs_root(), "/tmp/x") && pages_free() == 1);
     unsigned char *again = page_alloc();
     assert(again == pages[10]);
@@ -102,7 +104,7 @@ static bool read_sector(uint32_t index, void *buf) {
 
 static bool write_sector(uint32_t index, const void *buf) {
     assert(index < 16);
-    if (fail_write) return false;
+    if (fail_write && index % 8 == 0) return false;
     memcpy(disk[index], buf, SECTOR_BYTES);
     return true;
 }
@@ -118,6 +120,9 @@ static void files_test(void) {
     uint32_t checksum = 0x6ad118b1;
     memcpy(disk[0] + 24, &checksum, sizeof checksum);
     assert(fs_mount(&device) == OK);
+    assert(!fs_preferences().width);
+    assert(fs_set_preferences((struct preferences){1024, 768}) == OK);
+    assert(fs_preferences().width == 1024);
     struct node *home = fs_find(fs_root(), "/user");
     size_t available = pages_free();
     assert(fs_create(home, "a", NULL) == OK);
@@ -142,11 +147,43 @@ static void files_test(void) {
     large[4095] = 0;
     assert(fs_create(home, "overflow", large) == NO_SPACE);
     assert(!fs_find(home, "overflow"));
+    assert(fs_create(home, "/tmp/src", NULL) == OK);
+    assert(fs_create(home, "/tmp/src/empty", "") == OK);
+    assert(fs_create(home, "/tmp/src/large", large) == OK);
+    size_t before_copy = pages_free();
+    // Exhaust frames so the next multi-page buffer fails during cloning.
+    void *reserved[18];
+    for (size_t i = 0; i < before_copy; ++i) reserved[i] = page_alloc();
+    assert(fs_copy(home, "/tmp/src", "/tmp/partial") == NO_SPACE);
+    assert(!fs_find(home, "/tmp/partial"));
+    for (size_t i = 0; i < before_copy; ++i) page_free(reserved[i]);
+    struct file_info info = fs_info(home);
+    assert(info.capacity == 7 * SECTOR_BYTES && info.free_bytes == info.capacity);
+    assert(fs_copy(home, "/tmp/src", "duplicate") == NO_SPACE);
+    assert(!fs_find(home, "duplicate") && fs_info(home).free_bytes == info.free_bytes);
+    assert(fs_info(fs_find(home, "/tmp/src/large")).size == 4095);
+    assert(pages_free() == before_copy);
+    assert(fs_create(home, "/tmp/src/first", "data") == OK);
+    assert(fs_move(home, "/tmp/src/large", "large") == NO_SPACE);
+    assert(!strcmp(fs_name(fs_first(fs_find(home, "/tmp/src"))), "first"));
+    assert(fs_remove(home, "/tmp/src/first") == OK);
+    assert(fs_remove(home, "/tmp/src/large") == OK);
+    assert(fs_copy(home, "/tmp/src", "duplicate") == OK);
+    assert(!fs_directory(fs_find(home, "duplicate/empty")));
+    assert(fs_info(home).size == 1 && fs_info(home).free_bytes < info.free_bytes);
+    assert(fs_remove(home, "duplicate/empty") == OK);
+    assert(fs_remove(home, "duplicate") == OK);
+    assert(fs_remove(home, "/tmp/src/empty") == OK);
+    assert(fs_remove(home, "/tmp/src") == OK);
+    assert(pages_free() == available && fs_info(home).free_bytes == info.capacity);
     assert(fs_create(home, "stable", "old") == OK);
     assert(fs_open(home, "stable", true, &f) == OK);
     fail_write = true;
     assert(fs_write(f, "new") == IO_ERROR);
     assert(fs_write(f, "new") == READ_ONLY);
+    assert(fs_info(home).read_only);
+    assert(fs_copy(home, "stable", "/tmp/rescue") == OK);
+    assert(fs_info(fs_find(home, "/tmp/rescue")).size == 3);
     assert(fs_read(f, buf, sizeof buf) == 3 && !memcmp(buf, "old", 3));
     fs_close(f);
     assert(fs_create(home, "/tmp/test", "ok") == OK);

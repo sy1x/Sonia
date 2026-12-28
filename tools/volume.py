@@ -7,9 +7,9 @@ import zlib
 
 
 def create(path):
-    header = struct.pack('<8sQII', b'SNIAFS01', 1, 0, 0)
+    header = struct.pack('<8sQII', b'SNIAFS03', 1, 0, 0)
     with path.open('xb') as disk:
-        disk.write(header + struct.pack('<I', zlib.crc32(header)))
+        disk.write(header + struct.pack('<I', zlib.crc32(header + bytes(472))))
         disk.truncate(8 * 1024 * 1024)
 
 

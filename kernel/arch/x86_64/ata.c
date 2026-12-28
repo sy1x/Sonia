@@ -8,14 +8,17 @@ enum { DATA = 0x170, COUNT = 0x172, LOW, MID, HIGH, DRIVE, STATUS,
 
 static struct block_device disk;
 
-static bool ready(bool data) {
+enum phase { SELECT, TRANSFER, COMPLETE };
+
+static bool ready(enum phase phase) {
     for (unsigned i = 0; i < 4; ++i) in8(CONTROL);
     for (unsigned i = 0; i < 1000000; ++i) {
         uint8_t status = in8(STATUS);
         if (!status || status == 255) return false;
         if (status & BUSY) continue;
-        if (status & (FAULT | ERROR)) return false;
-        if (!!(status & DRQ) == data) return true;
+        // ERR from the previous command can persist until the next command.
+        if ((status & FAULT) || (phase != SELECT && (status & ERROR))) return false;
+        if (!!(status & DRQ) == (phase == TRANSFER)) return true;
     }
     return false;
 }
@@ -28,31 +31,31 @@ static void receive(void *buffer) {
 static bool select_sector(uint32_t lba, uint8_t opcode) {
     if (lba >= disk.sectors || lba >= (1u << 28)) return false;
     out8(DRIVE, 0xe0 | (lba >> 24));
-    if (!ready(false)) return false;
+    if (!ready(SELECT)) return false;
     out8(COUNT, 1);
     out8(LOW, lba);
     out8(MID, lba >> 8);
     out8(HIGH, lba >> 16);
     out8(STATUS, opcode);
-    return ready(true);
+    return ready(TRANSFER);
 }
 
 static bool read_sector(uint32_t lba, void *buffer) {
     if (!select_sector(lba, 0x20)) return false;
     receive(buffer);
-    return ready(false);
+    return ready(COMPLETE);
 }
 
 static bool write_sector(uint32_t lba, const void *buffer) {
     if (!select_sector(lba, 0x30)) return false;
     size_t words = SECTOR_BYTES / 2;
     __asm__ volatile("rep outsw" : "+S"(buffer), "+c"(words) : "d"((uint16_t)DATA) : "memory");
-    return ready(false);
+    return ready(COMPLETE);
 }
 
 static bool flush(void) {
     out8(STATUS, 0xe7);
-    return ready(false);
+    return ready(COMPLETE);
 }
 
 const struct block_device *storage_probe(void) {
@@ -64,10 +67,10 @@ const struct block_device *storage_probe(void) {
     out8(MID, 0);
     out8(HIGH, 0);
     out8(STATUS, 0xec);
-    if (!ready(true)) return NULL;
+    if (!ready(TRANSFER)) return NULL;
     uint16_t id[256];
     receive(id);
-    if (!ready(false) || !(id[49] & 512)) return NULL;
+    if (!ready(COMPLETE) || !(id[49] & 512)) return NULL;
     static const char serial[] = "SONIA-USER          ";
     for (unsigned i = 0; i < 20; ++i)
         if (((id[10 + i / 2] >> (i % 2 ? 0 : 8)) & 255) != serial[i]) return NULL;

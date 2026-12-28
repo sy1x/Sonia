@@ -15,9 +15,14 @@ _Noreturn void kernel_main(struct display screen) {
 #endif
     console_init(screen);
     keyboard_init();
-    if (fs_mount(storage_probe()) != OK) {
-        log_text("user volume unavailable\n");
+    enum result mount = fs_mount(storage_probe());
+    if (mount != OK) {
+        log_text(mount == READ_ONLY ? "volume read error, recovered files\n" : "user volume unavailable\n");
         output("/user read only\n");
+    } else {
+        struct preferences saved = fs_preferences();
+        if (saved.width && !console_resize(saved.width, saved.height))
+            log_text("saved display unavailable\n");
     }
 #ifdef TEST_STORAGE
     extern void storage_test(void);

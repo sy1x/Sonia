@@ -153,7 +153,7 @@ enumerate children and request filesystem changes. Directory entries expose
 names and kinds without leaking kernel pointers. LIST starts at the first
 child on each indexed lookup. The interface suits small directories, but
 walking a large directory by successive indexes has quadratic total cost.
-MOVE and SAVE validate the outer record and nested byte range before any
+COPY, MOVE and SAVE validate the outer record and nested byte range before any
 mutation. The full path and value are staged separately. SAVE uses one
 filesystem transaction, so an unsuccessful write does not first truncate
 the document. Storage error and recovery limits apply as described below.
@@ -177,6 +177,19 @@ replacing the current one. Normal close and replacement ask before
 discarding edits. Forced interruption bypasses these prompts. Compiler
 also reports the current line and column. No parser, language rules,
 source extensions, compiler backend or generated artifacts are involved.
+
+Both editors read chunks of up to 4096 bytes into a staging buffer and
+validate the complete ASCII document before replacing the active buffer.
+A single SAVE submits the complete text. The user heap holds the cell
+cache followed by a growing history of edit records. Each record stores
+the edit position, prior cursor, character and signed repetition count.
+Tab padding is one edit. Undo applies the inverse operation and restores
+the prior cursor. Redo reapplies the edit. Saving marks a history position.
+Editing after undo discards the redo branch and invalidates the saved
+position if that branch contained it. History ends with the document.
+Literal search uses a prefix table and a linear scan. It retains the first
+match for wraparound and highlights the selected occurrence until the
+next key.
 
 Browser clears the terminal, reads keys and exits on Escape. The ordinary
 terminal cursor remains visible. The virtual machine has networking
@@ -234,9 +247,14 @@ replacement grid before switching. The driver programs the linear display,
 checks the reported geometry and stride, and attempts to restore the prior
 mode on a mismatch. An unsuccessful restoration is fatal. A successful
 change swaps the grids, releases the old allocation and clears the display.
-Only the shell can switch modes. Applications query geometry on launch and
-never access display registers or framebuffer memory. No user file or
-firmware variable records the session setting.
+The console retains the original firmware dimensions. After mounting
+`/user`, the kernel tries the saved mode before starting the shell. Rejected
+modes leave the boot display active and generate a serial diagnostic.
+Applications query geometry on launch and never access display registers
+or framebuffer memory. The shell changes modes temporarily. Only `res save`
+records the current dimensions. `res reset` switches back to the boot mode
+before clearing the preference. If the commit fails, the live mode still
+changes and the shell reports the error.
 
 ## Mounts and handles
 
@@ -249,12 +267,41 @@ be removed. Root entries cannot be replaced or moved.
 | Mount | Policy | Commit behavior |
 | --- | --- | --- |
 | `/system` | Read-only application modules | None |
-| `/user` | Writable after a successful volume load | Synchronous snapshot |
+| `/user` | Writable after a successful volume load | Synchronous copy-on-write commit |
 | `/tmp` | Writable | RAM only |
 
 A move between the two writable mounts relinks the subtree and commits
-the changed user tree once. A failed commit restores the previous parent
-and name. Moves between two distinct disk-backed mounts are unsupported.
+the changed user tree once. A failed commit restores the previous parent,
+name and sibling position. Moves between two distinct disk-backed mounts are unsupported.
+
+### Copy and metadata
+
+The shell's `cp` and Files' COPY call share `fs_copy`. The destination
+must be a new path outside the source subtree. Mount roots and system
+programs cannot be duplicated. Ordinary documents can still be copied
+from a mount that became read-only after a device error.
+
+The kernel constructs an independent tree under a temporary parent.
+It walks source and copy together using parent links, so nesting does
+not increase kernel stack use. Child insertion prepends a node. Reversing
+each completed sibling list preserves the order seen by LIST. New nodes
+start with zero open handles and have their own text buffers.
+
+Only the complete copy is linked into the destination. Single foreground
+execution prevents other filesystem operations from seeing the intermediate
+state. The destination mount commits once. Failure frees the staged tree
+or detaches and frees the linked copy, leaving the source and open handles
+unchanged. The final flush caveat below still applies. Sufficient memory
+must be available for the duplicate and the new volume index.
+
+`fs_info` reads file length or counts the directory's immediate children.
+STAT copies this information and the mount policy to a checked user
+buffer. Volume usage comes from the allocation map rebuilt at mount and
+changes only after a successful commit. No traversal of the full tree is
+needed to report free space. A zero capacity indicates that disk accounting
+does not apply.
+
+### Open files
 
 `fs_open` returns an opaque handle to an existing text file. Each handle
 owns an independent byte offset and write permission. `fs_read` copies up
@@ -267,40 +314,136 @@ and invalidates the handle. Open files can be renamed but cannot be deleted.
 
 The shell reads via handles. Its `write` command uses whole-file creation
 or replacement. Directories and file names are limited to 255 bytes per
-component. Each writable text file owns a 4 KiB buffer, including the trailing NUL.
+component. Writable files own buffers sized to their text plus a trailing NUL.
+The 16-bit volume length allows 65,534 bytes of text. Writes allocate
+replacement storage and retain the old buffer until the commit succeeds.
 Shell lines allow 4095 bytes including command syntax. Node pointers and handle structures remain private to the kernel.
 
-## User volume v1
+## User volume v3
 
-The interactive raw image is separate from the EFI disk. It has two
-equal slots of 4 MiB each. The first sector of each slot is a little-endian
-header. A newly created image has one empty generation numbered 1.
+The user disk has two 512-byte headers at LBA zero and the midpoint.
+All other sectors form a shared allocation pool. New images start with
+one empty generation numbered 1. Fields are little-endian.
 
 | Offset | Field |
 | --- | --- |
-| 0 | Eight bytes `SNIAFS01` |
+| 0 | Eight bytes `SNIAFS03` |
 | 8 | 64-bit generation, zero invalid |
-| 16 | 32-bit payload size in bytes |
-| 20 | CRC-32 of the payload, excluding padding |
-| 24 | CRC-32 of the first 24 header bytes |
-| 28 | Reserved through byte 511 |
+| 16 | 32-bit index length in bytes |
+| 20 | CRC-32 of the logical index, excluding padding and reference pages |
+| 24 | CRC-32 of bytes 0–23 concatenated with bytes 40–511 |
+| 28 | Optional four-byte tag `RES1` |
+| 32 | Unsigned 16-bit width in pixels |
+| 34 | Unsigned 16-bit height in pixels |
+| 36 | CRC-32 of bytes 32–35 |
+| 40 | Up to 59 root references, unused bytes zero |
 
-The payload is a preorder traversal excluding the mount root. Each record
-begins with a 32-bit depth and two 16-bit lengths for name and text. Name
-bytes have no terminator. Zero text length denotes a directory. Otherwise
-the length includes the trailing NUL. The loader checks bounds, hierarchy,
-duplicate names and checksums before exposing the tree. It tries the older
-generation if the newest fails validation. Device read failures and
-allocation failures leave the mount read-only.
+### Metadata pages
 
-A mutation writes a complete snapshot to the inactive slot, flushes the
-data, writes the new header and flushes again. Failure rolls back the
-in-memory mutation. A device error also disables further writes to that
-mount. A failed final flush leaves the on-disk outcome uncertain. A valid
-header may already have reached storage. Recovery assumes reliable device
-flushes and detects corruption using CRC-32. This is not a backup system.
+Each reference contains a 32-bit sector address and a 32-bit CRC-32 of
+that entire sector. The header protects the root addresses and checksums
+independently of the display preference. An empty tree has zero references.
 
-The payload budget is 4 MiB minus one sector, including record overhead.
-The live tree plus a temporary serialized copy must fit in memory. Each
-commit scales with the entire tree. There is no incremental block allocation,
-background writeback, or support for simultaneous writers.
+The logical index is divided into 512-byte leaf pages starting at its end.
+Leaf zero holds the last 512 bytes, or the entire index if shorter.
+The highest-numbered leaf holds the initial bytes with trailing zero
+padding. This numbering keeps complete pages in place when a new entry
+is prepended to the root directory.
+
+Up to 59 leaves fit directly in the header's reference array. For a larger
+index, group child references in ascending page order into sectors of 64
+references each, padding the final sector with zeros. Repeat until the
+top level fits in the header. The index length determines every level's
+size. Mount reads the levels from the roots down. It checks ownership,
+checksums and padding before using each page. It then verifies the
+logical index checksum and decodes the records.
+
+Records can span leaves and follow preorder, excluding the mount root.
+A record contains a 32-bit
+depth, 16-bit name length, 16-bit text length and raw name bytes. A zero
+text length denotes a directory. Otherwise the length counts a logical
+terminator, so one denotes an empty file. The terminator is implicit.
+
+Each file record ends with one pair of unsigned 32-bit values per 512
+bytes of text, rounding up after excluding the terminator. Each pair
+holds a data LBA and CRC-32 of its full sector including zero padding.
+Empty files use no data sectors. Settings retain their own checksum and
+can be discarded independently of the file tree.
+
+### Allocation and commit
+
+The generation budget is half the disk minus one header, or 8191 sectors
+on the 8 MiB development disk. This guarantees room to replace a full
+generation without writing into its live sectors. STAT counts both data
+and metadata sectors, including reference pages. No persistent free
+list needs a separate transaction.
+
+1. Walk the tree to measure index and data allocation. Reject overflow,
+   insufficient space or exhausted generation numbers before writing.
+   Allocate a new bitmap and index while retaining the committed pair.
+2. Match files to records by generation and index offset. A rename keeps
+   these references. A copied node starts without references. A subtree
+   that left the volume has a stale generation and receives fresh blocks
+   on return. For a replacement, compare the previous and new file buffers
+   sector by sector. Only unchanged ranges of equal length reuse an LBA.
+3. Allocate changed sectors by scanning past both headers and every sector
+   reachable from the active generation. The new bitmap records each
+   retained or allocated sector once. Write changed file sectors and
+   assemble the candidate index in memory.
+4. Compare each leaf to its committed bytes at the same page number.
+   Reuse its address and checksum only for an exact match in length
+   and content. Allocate a new sector for each changed page. Apply the
+   same comparison to parent reference pages from the bottom up. Verify
+   each write by reading it back. Flush before publishing the root.
+5. Write and verify the alternate header, then flush again. Only then
+   publish the bitmap, index, generation and node offsets in memory.
+   Unreferenced sectors become available to the next transaction.
+
+Changing preferences alone writes only the header on v3. A change
+inside a fixed-size record typically rewrites one leaf and its ancestors.
+A record can cross page boundaries. Length changes or moves deep in the
+packed stream may shift many earlier pages. Each commit still walks the
+tree and builds the complete logical index in memory. Both versions of
+the index, their reference arrays, allocation bitmaps and any staged
+file buffers must fit in RAM. There is one synchronous writer.
+
+### Recovery and compatibility
+
+Mount validates the headers and tries the highest generation first.
+It reconstructs the bitmap from reachable sectors. Reserved or out-of-range
+LBAs, repeated claims, cycles, incorrect chain length, checksum failures,
+invalid paths and malformed tree records invalidate the candidate. Partial
+trees are released before trying the older generation. Serial diagnostics
+record rejected headers and generations. A read error on a header,
+metadata page or file sector triggers an attempt to use the other
+generation. A successful recovery after an I/O error exposes the verified
+tree read-only to prevent writes over potentially newer data. ATA drive
+selection tolerates a previous command's error bit. Command transfer and
+completion still check it. Insufficient memory stops mounting. Without a
+usable tree, `/user` stays empty and read-only.
+
+A failed commit rolls back the in-memory mutation. I/O failures disable
+further persistent writes. If the header reached storage before an error
+during verification or the final flush, the next boot may see that new
+generation. Readback checks detect mismatched bytes, while durability still
+depends on the device honoring flushes. Both generations can reference
+the same unchanged data and metadata. Corruption in a shared sector can
+invalidate both generations.
+
+### Earlier images
+
+The v1 reader recognizes `SNIAFS01`, the original CRC over header bytes
+0–23 and the contiguous checksummed payload after that header. V1 record
+text follows the name directly and includes its stored terminator.
+The v2 reader recognizes `SNIAFS02`. Its header checksum covers bytes
+0–23 followed by bytes 40–43. The latter field points to a linked index
+with a 32-bit next address and 508 payload bytes per sector. The last
+link must be zero. Its logical records and file references match v3.
+
+Mount alone performs no conversion. The first successful persistent
+change publishes a v3 header. Conversion protects all active v1 or v2
+sectors until publication and can reuse unchanged v2 file data. Before
+conversion, STAT reports usage under the original format. A packed v1
+tree or the additional references for a large v2 tree may exceed the v3
+budget. An oversized transaction leaves the old generation intact.
+Older kernels cannot safely operate on upgraded images.

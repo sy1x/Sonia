@@ -11,6 +11,7 @@ struct glyph {
 
 static struct glyph (*grid)[COLS];
 static struct display fb;
+static unsigned boot_width, boot_height;
 static size_t origin;
 static unsigned side, rows, col, row;
 
@@ -90,7 +91,13 @@ static bool configure(struct display screen, bool change_mode) {
 }
 
 void console_init(struct display screen) {
+    boot_width = screen.width;
+    boot_height = screen.height;
     if (!configure(screen, false)) panic("terminal allocation");
+}
+
+bool console_default(void) {
+    return console_resize(boot_width, boot_height);
 }
 
 bool console_resize(unsigned width, unsigned height) {

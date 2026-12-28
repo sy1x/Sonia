@@ -1,7 +1,6 @@
 #include "heap.h"
 #include "text.h"
 #include "internal.h"
-#include "pages.h"
 
 struct file {
     struct node *node;
@@ -10,10 +9,10 @@ struct file {
 };
 
 static struct node root, system_dir, user_dir, tmp_dir;
-static struct node root = {&root, NULL, &system_dir, NULL, "", 0, 0};
-static struct node system_dir = {&root, &user_dir, NULL, NULL, "system", 0, 0};
-static struct node user_dir = {&root, &tmp_dir, NULL, NULL, "user", 0, 0};
-static struct node tmp_dir = {&root, NULL, NULL, NULL, "tmp", 0, 0};
+static struct node root = {.parent = &root, .first = &system_dir};
+static struct node system_dir = {.parent = &root, .next = &user_dir, .name = "system"};
+static struct node user_dir = {.parent = &root, .next = &tmp_dir, .name = "user"};
+static struct node tmp_dir = {.parent = &root, .name = "tmp"};
 
 struct node *fs_root(void) { return &root; }
 struct node *fs_parent(struct node *n) { return n->parent; }
@@ -70,10 +69,11 @@ static void attach(struct node *parent, struct node *n, const char *name) {
     parent->first = n;
 }
 
-static void detach(struct node *n) {
+static struct node **detach(struct node *n) {
     struct node **link = &n->parent->first;
     while (*link != n) link = &(*link)->next;
     *link = n->next;
+    return link;
 }
 
 struct mount {
@@ -98,8 +98,8 @@ enum result fs_mount(const struct block_device *disk) {
     struct mount *m = mount_of(&user_dir);
     if (m->save || user_dir.first) return BUSY;
     enum result result = volume_load(disk, &user_dir);
-    if (result == OK) {
-        m->read_only = false;
+    if (result == OK || result == READ_ONLY) {
+        m->read_only = result == READ_ONLY;
         m->save = volume_save;
     }
     return result;
@@ -112,16 +112,33 @@ static enum result sync_mount(struct mount *m) {
     return result;
 }
 
-struct node *insert_node(struct node *parent, const char *name, bool file) {
+struct preferences fs_preferences(void) {
+    return volume_preferences;
+}
+
+enum result fs_set_preferences(struct preferences value) {
+    struct mount *m = mount_of(&user_dir);
+    if (m->read_only) return READ_ONLY;
+    struct preferences previous = volume_preferences;
+    if (value.width == previous.width && value.height == previous.height) return OK;
+    volume_preferences = value;
+    enum result result = sync_mount(m);
+    if (result != OK) volume_preferences = previous;
+    return result;
+}
+
+struct node *insert_node(struct node *parent, const char *name, size_t bytes) {
     struct node *n = kmalloc(sizeof *n);
     if (!n) return NULL;
-    n->data = file ? kmalloc(PAGE_SIZE) : NULL;
-    if (file && !n->data) {
+    n->data = bytes ? kmalloc(bytes) : NULL;
+    if (bytes && !n->data) {
         kfree(n);
         return NULL;
     }
-    if (file) n->data[0] = 0;
+    if (bytes) n->data[0] = 0;
     n->length = n->references = 0;
+    n->generation = n->record_offset = 0;
+    n->previous = NULL;
     n->first = NULL;
     attach(parent, n, name);
     return n;
@@ -130,6 +147,18 @@ struct node *insert_node(struct node *parent, const char *name, bool file) {
 static void destroy(struct node *n) {
     kfree(n->data);
     kfree(n);
+}
+
+// insert_node prepends. Restore each sibling list once its last record arrives.
+void restore_order(struct node *parent) {
+    struct node *n = parent->first;
+    parent->first = NULL;
+    while (n) {
+        struct node *next = n->next;
+        n->next = parent->first;
+        parent->first = n;
+        n = next;
+    }
 }
 
 void discard_tree(struct node *top) {
@@ -201,17 +230,20 @@ static enum result update(struct node *n, size_t offset, const char *text,
     if (m->read_only) return READ_ONLY;
     if (offset > n->length) return INVALID;
     size_t size = 0;
-    while (text[size]) if (++size >= PAGE_SIZE - offset) return NO_SPACE;
+    while (text[size]) if (++size > FS_TEXT_MAX - offset) return NO_SPACE;
     char *old = n->data;
     size_t length = n->length;
-    char *data = kmalloc(PAGE_SIZE);
+    size_t needed = !truncate && length > offset + size ? length : offset + size;
+    char *data = kmalloc(needed + 1);
     if (!data) return NO_SPACE;
     if (!truncate) copy(data, old);
     for (size_t i = 0; i < size; ++i) data[offset + i] = text[i];
-    if (truncate || offset + size > length) n->length = offset + size;
+    n->length = needed;
     data[n->length] = 0;
     n->data = data;
+    n->previous = old;
     enum result result = sync_mount(m);
+    n->previous = NULL;
     if (result != OK) {
         n->data = old;
         n->length = length;
@@ -239,8 +271,8 @@ enum result fs_create(struct node *cwd, const char *path, const char *text) {
     if (n && !n->data) return IS_DIR;
     size_t length = 0;
     if (n) return update(n, 0, text, true, &length);
-    if (text) while (text[length]) if (++length >= PAGE_SIZE) return NO_SPACE;
-    n = insert_node(parent, name, text != NULL);
+    if (text) while (text[length]) if (++length > FS_TEXT_MAX) return NO_SPACE;
+    n = insert_node(parent, name, text ? length + 1 : 0);
     if (!n) return NO_SPACE;
     if (text) copy(n->data, text);
     n->length = length;
@@ -258,10 +290,74 @@ enum result fs_remove(struct node *cwd, const char *path) {
     struct mount *m = mount_of(n);
     if (n == m->root || m->read_only) return READ_ONLY;
     if (n->first || n->references || contains(n, cwd)) return BUSY;
-    detach(n);
+    struct node **link = detach(n);
     enum result result = sync_mount(m);
-    if (result != OK) attach(n->parent, n, n->name);
+    if (result != OK) *link = n;
     else destroy(n);
+    return result;
+}
+
+struct file_info fs_info(struct node *n) {
+    struct mount *m = mount_of(n);
+    struct file_info info = {.read_only = m->read_only, .size = n->length};
+    if (fs_directory(n))
+        for (struct node *entry = n->first; entry; entry = entry->next) ++info.size;
+    if (m->save == volume_save) {
+        info.capacity = volume_capacity();
+        info.free_bytes = info.capacity - volume_used();
+    }
+    return info;
+}
+
+// Walk source and clone in parallel, reversing each prepended list on ascent.
+static bool clone_tree(struct node *source, struct node *stage, const char *name) {
+    struct node *n = source, *parent = stage;
+    for (;;) {
+        struct node *clone = insert_node(parent, name, n->data ? n->length + 1 : 0);
+        if (!clone) return false;
+        if (n->data) copy(clone->data, n->data);
+        clone->length = n->length;
+        if (n->first) {
+            parent = clone;
+            n = n->first;
+        } else {
+            while (n != source && !n->next) {
+                restore_order(parent);
+                parent = parent->parent;
+                n = n->parent;
+            }
+            if (n == source) return true;
+            n = n->next;
+        }
+        name = n->name;
+    }
+}
+
+enum result fs_copy(struct node *cwd, const char *from, const char *to) {
+    struct node *source = fs_find(cwd, from);
+    if (!source) return MISSING;
+    if (source == mount_of(source)->root || fs_program(source)) return READ_ONLY;
+    char name[sizeof root.name];
+    struct node *parent = walk(cwd, to, name);
+    if (!parent || contains(source, parent)) return INVALID;
+    struct mount *dst = mount_of(parent);
+    if (dst->read_only) return READ_ONLY;
+    if (child(parent, name)) return EXISTS;
+
+    struct node stage;
+    stage.first = NULL;
+    if (!clone_tree(source, &stage, name)) {
+        discard_tree(&stage);
+        return NO_SPACE;
+    }
+    struct node *clone = stage.first;
+    attach(parent, clone, name);
+    enum result result = sync_mount(dst);
+    if (result != OK) {
+        detach(clone);
+        discard_tree(clone);
+        destroy(clone);
+    }
     return result;
 }
 
@@ -279,12 +375,15 @@ enum result fs_move(struct node *cwd, const char *from, const char *to) {
     if (src != dst && src->save && dst->save) return INVALID;
     struct node *old_parent = n->parent;
     copy(old_name, n->name);
-    detach(n);
+    struct node **link = detach(n);
     attach(parent, n, name);
     enum result result = sync_mount(src->save ? src : dst);
     if (result != OK) {
         detach(n);
-        attach(old_parent, n, old_name);
+        copy(n->name, old_name);
+        n->parent = old_parent;
+        n->next = *link;
+        *link = n;
     }
     return result;
 }
@@ -294,7 +393,7 @@ bool fs_publish(const char *name, void *data, size_t size) {
         return false;
     for (size_t i = 0; name[i]; ++i)
         if (i >= sizeof root.name - 1 || name[i] == '/') return false;
-    struct node *n = insert_node(&system_dir, name, false);
+    struct node *n = insert_node(&system_dir, name, 0);
     if (!n) return false;
     n->data = data;
     n->length = size;

@@ -22,6 +22,8 @@ long change(unsigned number, const char *path, const char *value);
 const char *error_text(long code);
 
 void reset(void);
+void *workspace(size_t bytes);
+void highlight(unsigned row, unsigned x, size_t count);
 int key(void);
 void cursor(unsigned x, unsigned y);
 void line(unsigned row, const char *prefix, const char *text, size_t size, bool inverse);

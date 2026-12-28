@@ -43,6 +43,22 @@ const char *error_text(long code) {
 unsigned height;
 static uint16_t (*screen)[WIDTH];
 
+// The screen cache stays at the heap base while application storage grows.
+void *workspace(size_t bytes) {
+    size_t prefix = height * sizeof *screen;
+    if (bytes > SIZE_MAX - prefix) return NULL;
+    long base = call(SONIA_HEAP, prefix + bytes, 0, 0);
+    return base < 0 ? NULL : (void *)((uintptr_t)base + prefix);
+}
+
+void highlight(unsigned row, unsigned x, size_t count) {
+    while (x < WIDTH && count--) {
+        screen[row][x] |= 256;
+        call(SONIA_CELL, x, row, screen[row][x]);
+        ++x;
+    }
+}
+
 void reset(void) {
     if (!screen) {
         height = call(SONIA_ROWS, 0, 0, 0);
@@ -103,7 +119,7 @@ bool prompt(const char *label, char *value, size_t capacity) {
             --n;
         } else if (c >= 32 && c < 127) {
             if (n + 1 >= capacity) {
-                status("Path too long");
+                status("Input too long");
                 while ((c = key()) != 27 && c != '\n') {}
                 return false;
             }

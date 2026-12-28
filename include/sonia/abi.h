@@ -36,6 +36,8 @@
 #define SONIA_SAVE      18
 #define SONIA_LAUNCH    19
 #define SONIA_ROWS      20
+#define SONIA_COPY      21
+#define SONIA_STAT      22
 
 #define SONIA_EXISTS   -10
 #define SONIA_BUSY     -11
@@ -43,12 +45,17 @@
 #define SONIA_IS_DIR   -13
 
 #define SONIA_PATH_BYTES 4096
+#define SONIA_TEXT_MAX 65534
 #define SONIA_FILE 1
 #define SONIA_DIRECTORY 2
 #define SONIA_PROGRAM 3
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
+
+struct sonia_info {
+    uint64_t size, capacity, free_bytes, read_only;
+};
 
 struct sonia_entry {
     uint64_t index;

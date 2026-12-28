@@ -60,7 +60,7 @@ static long render(void) {
         }
         line(i + 1, "", label, size, active);
     }
-    status(message ? message : "Tab Storage   ^N File   ^G Directory   ^R Move   ^D Delete   Esc Close");
+    status(message ? message : "Tab Storage ^N File ^G Dir ^P Copy ^R Move ^T Info ^D Delete Esc Close");
     message = NULL;
     cursor(WIDTH - 1, 1 + position - top);
     return current;
@@ -77,6 +77,30 @@ static void storage(bool backward) {
     }
     if (i == 3) visit(mounts[backward ? 2 : 0]);
     else visit(mounts[(i + (backward ? 2 : 1)) % 3]);
+}
+
+static char *decimal(char *out, uint64_t n) {
+    if (n >= 10) out = decimal(out, n / 10);
+    *out++ = '0' + n % 10;
+    return out;
+}
+
+static void details(const char *path) {
+    static char text[WIDTH + 1];
+    struct sonia_info info;
+    long type = path_call(SONIA_STAT, path, &info);
+    if (type < 0) { message = error_text(type); return; }
+    copy(text, type == SONIA_DIRECTORY ? "Directory  " : type == SONIA_PROGRAM ? "Program  " : "File  ");
+    char *end = decimal(text + length(text), info.size);
+    if (type == SONIA_DIRECTORY) copy(end, info.size == 1 ? " entry" : " entries");
+    else copy(end, info.size == 1 ? " byte" : " bytes");
+    if (info.read_only) copy(text + length(text), "  Read only");
+    else if (info.capacity) {
+        copy(text + length(text), "  ");
+        end = decimal(text + length(text), info.free_bytes);
+        copy(end, " bytes free");
+    }
+    message = text;
 }
 
 static void create(bool folder) {
@@ -124,10 +148,13 @@ int main(void) {
                 message = error_text(path_call(SONIA_LAUNCH, selected, NULL));
             }
         } else if (c == CTRL('g') || c == CTRL('n')) create(c == CTRL('g'));
-        else if (type && c == CTRL('r')) {
+        else if (c == CTRL('t')) details(type ? selected : directory);
+        else if (type && (c == CTRL('r') || c == CTRL('p'))) {
+            bool duplicate = c == CTRL('p');
             input[0] = 0;
-            if (!prompt("Move to  ", input, LIMIT) || !join(target, input)) continue;
-            long result = change(SONIA_MOVE, selected, target);
+            if (!prompt(duplicate ? "Copy to  " : "Move to  ", input, LIMIT) ||
+                !join(target, input)) continue;
+            long result = change(duplicate ? SONIA_COPY : SONIA_MOVE, selected, target);
             if (result < 0) message = error_text(result);
             else position = top = 0;
         } else if (type && c == CTRL('d') && confirm("Delete selection?  Y/N")) {

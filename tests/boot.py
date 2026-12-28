@@ -153,9 +153,65 @@ try:
     assert 'QMP' in json.loads(vm.stdout.readline())
     request('qmp_capabilities')
     mode = sys.argv[2]
-    if mode in ('apps', 'documents'):
+    if mode in ('allocate', 'badblock', 'badroot', 'badpage', 'readerror', 'alias', 'reclaim',
+                'apps', 'documents', 'copying', 'copied', 'editing', 'restore', 'reset', 'unsupported', 'damaged'):
         from applications import run
         run(mode, folder, press, request, expect, enter)
+    elif mode in ('index', 'indexedit', 'indexfail', 'indexrecover', 'indexbad', 'indexverify'):
+        def written():
+            return next(d['stats']['wr_bytes'] for d in request('query-blockstats')
+                        if d.get('device') == 'userdisk')
+
+        expect('\n> ', 45)
+        if mode == 'index':
+            enter('cat alpha', 'old\n')
+            enter('mv alpha bravo')
+            before = written()
+            enter('res save')
+            assert written() - before == 512
+            before = written()
+            enter('mkdir top')
+            assert written() - before == 3 * 512
+        else:
+            enter('cat bravo', 'old\n')
+            enter('ls top')
+            enter('cat tail', 'new\n' if mode == 'indexverify' else 'old\n')
+            if mode == 'indexfail':
+                enter('write tail new', 'Disk error\n')
+                enter('cat tail', 'old\n')
+                enter('rm tail', 'Read only\n')
+            if mode == 'indexedit':
+                before = written()
+                enter('write tail new')
+                assert written() - before == 4 * 512
+        print(mode + ' multi-level metadata passed')
+    elif mode == 'writeerror':
+        expect('\n> ', 45)
+        enter('mv large note', 'Disk error\n')
+        enter('ls', 'large\n')
+        enter('rm large', 'Read only\n')
+        enter('write /tmp/ok yes')
+        enter('cat /tmp/ok', 'yes\n')
+        print('Injected header write failure and read-only transition passed')
+    elif mode == 'migrate':
+        expect('\n> ', 45)
+        enter('res save')
+        enter('stat large', 'File  65534 bytes  0 of 67072 bytes free\n')
+        print('Legacy volume conversion passed')
+    elif mode == 'legacy':
+        expect('\n> ', 45)
+        enter('stat large', 'File  65534 bytes  1524 of 67072 bytes free\n')
+        print('Interrupted conversion recovery passed')
+    elif mode == 'full':
+        expect('\n> ', 45)
+        enter('stat large', 'File  3560 bytes  10 of 3584 bytes free\n')
+        enter('mkdir /tmp/src')
+        enter('write /tmp/src/a kept')
+        enter('cp /tmp/src back', 'No space\n')
+        enter('cat /tmp/src/a', 'kept\n')
+        enter('stat back', 'Not found\n')
+        enter('stat', 'Directory  1 entry  10 of 3584 bytes free\n')
+        print('Full-volume copy rollback passed')
     elif mode == 'process':
         process_test()
     elif mode == 'normal':
@@ -189,8 +245,9 @@ try:
         enter('ls renamed', '' if mode == 'verify' else 'note\n')
         enter('cat large', 'Not found\n')
         print(mode + ' snapshot passed')
-    elif mode in ('invalid', 'missing'):
+    elif mode in ('invalid', 'missing', 'shared', 'brokenv2'):
         expect('/user read only\n> ', 45)
+        enter('res save', 'Read only\n')
         enter('write x y', 'Read only\n')
         enter('write /tmp/x ok')
         enter('cat /tmp/x', 'ok\n')

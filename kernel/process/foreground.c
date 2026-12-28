@@ -110,16 +110,20 @@ static long open_file(const char *path, uintptr_t mode) {
 // Only one syscall can be in flight. Never pass a user pointer to the filesystem.
 static char scratch[PAGE_SIZE];
 
-static long text_argument(uintptr_t address, size_t size) {
-    if (size >= sizeof scratch) return SONIA_INVALID;
+static long copy_text(char *out, uintptr_t address, size_t size) {
     if (size && !user_buffer(address, size, false)) return SONIA_ADDRESS;
     const char *p = (const char *)address;
     for (size_t i = 0; i < size; ++i) {
         if (!p[i]) return SONIA_INVALID;
-        scratch[i] = p[i];
+        out[i] = p[i];
     }
-    scratch[size] = 0;
+    out[size] = 0;
     return 0;
+}
+
+static long text_argument(uintptr_t address, size_t size) {
+    if (size >= sizeof scratch) return SONIA_INVALID;
+    return copy_text(scratch, address, size);
 }
 
 static long copy_string(uintptr_t address, size_t capacity, const char *text) {
@@ -154,20 +158,41 @@ static long path_call(uint64_t number, uintptr_t a, size_t b, uintptr_t c) {
     if (!b) return SONIA_INVALID;
     if (number == SONIA_MKDIR) return file_error(fs_create(directory, scratch, NULL));
     if (number == SONIA_REMOVE) return file_error(fs_remove(directory, scratch));
-    if (number == SONIA_MOVE || number == SONIA_SAVE) {
+    if (number == SONIA_MOVE || number == SONIA_COPY || number == SONIA_SAVE) {
         if (c % _Alignof(struct sonia_value)) return SONIA_INVALID;
         if (!user_buffer(c, sizeof(struct sonia_value), false)) return SONIA_ADDRESS;
         const struct sonia_value *value = (const void *)c;
         for (size_t i = 0; i <= b; ++i) path[i] = scratch[i];
+        if (number == SONIA_SAVE) {
+            _Static_assert(SONIA_TEXT_MAX == FS_TEXT_MAX, "document capacity");
+            size_t length = value->length;
+            if (length > SONIA_TEXT_MAX) return SONIA_FULL;
+            char *text = kmalloc(length + 1);
+            if (!text) return SONIA_MEMORY;
+            error = copy_text(text, (uintptr_t)value->data, length);
+            if (!error) error = file_error(fs_create(directory, path, text));
+            kfree(text);
+            return error;
+        }
         error = text_argument((uintptr_t)value->data, value->length);
         if (error) return error;
-        if (number == SONIA_MOVE) return file_error(fs_move(directory, path, scratch));
-        return file_error(fs_create(directory, path, scratch));
+        if (number == SONIA_COPY) return file_error(fs_copy(directory, path, scratch));
+        return file_error(fs_move(directory, path, scratch));
     }
 
     struct node *n = fs_find(directory, scratch);
     if (!n) return SONIA_MISSING;
     if (number == SONIA_PATH) return absolute_path(n, c);
+    if (number == SONIA_STAT) {
+        if (c % _Alignof(struct sonia_info)) return SONIA_INVALID;
+        if (!user_buffer(c, sizeof(struct sonia_info), true)) return SONIA_ADDRESS;
+        struct file_info info = fs_info(n);
+        *(struct sonia_info *)c = (struct sonia_info){
+            info.size, info.capacity, info.free_bytes, info.read_only
+        };
+        if (fs_directory(n)) return SONIA_DIRECTORY;
+        return fs_program(n) ? SONIA_PROGRAM : SONIA_FILE;
+    }
     if (number == SONIA_LAUNCH) {
         for (size_t i = 0; i <= b; ++i) requested[i] = scratch[i];
         user_leave(-3);
@@ -194,6 +219,8 @@ long system_call(uint64_t number, uintptr_t a, uintptr_t b, uintptr_t c) {
     case SONIA_LIST:
     case SONIA_MKDIR:
     case SONIA_REMOVE:
+    case SONIA_COPY:
+    case SONIA_STAT:
     case SONIA_MOVE:
     case SONIA_SAVE:
     case SONIA_LAUNCH: return path_call(number, a, b, c);

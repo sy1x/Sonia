@@ -48,7 +48,29 @@ _start:
     int $0x80
     cmp $SONIA_ADDRESS, %rax
     jne failed
+    mov $SONIA_STAT, %eax
+    int $0x80
+    cmp $SONIA_ADDRESS, %rax
+    jne failed
+    mov $SONIA_COPY, %eax
+    int $0x80
+    cmp $SONIA_ADDRESS, %rax
+    jne failed
     // A valid descriptor cannot authorize a nested buffer outside user RAM.
+    movq %r12, (%r12)
+    movq $(SONIA_TEXT_MAX + 1), 8(%r12)
+    mov $SONIA_SAVE, %eax
+    mov $9, %esi
+    mov %r12, %rdx
+    int $0x80
+    cmp $SONIA_FULL, %rax
+    jne failed
+    movq %r12, (%r12)
+    movq $4097, 8(%r12)
+    mov $SONIA_SAVE, %eax
+    int $0x80
+    cmp $SONIA_ADDRESS, %rax
+    jne failed
     movq $-1, (%r12)
     movq $1, 8(%r12)
     mov $SONIA_SAVE, %eax

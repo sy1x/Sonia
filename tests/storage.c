@@ -28,6 +28,21 @@ void storage_test(void) {
     static char text[4096];
     for (unsigned i = 0; i < sizeof text - 1; ++i) text[i] = 'a' + i % 26;
     CHECK(fs_create(home, "large", text) == OK);
+    CHECK(fs_open(home, "large", true, &a) == OK);
+    CHECK(fs_seek(a, 4095) == OK);
+    CHECK(fs_write(a, "tail") == OK);
+    CHECK(fs_seek(a, 4094) == OK);
+    CHECK(fs_read(a, buf, sizeof buf) == 5 && buf[0] == text[4094]);
+    buf[5] = 0;
+    CHECK(equal(buf + 1, "tail"));
+    static char full[FS_TEXT_MAX + 1];
+    for (size_t i = 0; i < FS_TEXT_MAX; ++i) full[i] = 'x';
+    CHECK(fs_create(home, "large", full) == OK);
+    CHECK(fs_seek(a, FS_TEXT_MAX - 1) == OK);
+    CHECK(fs_write(a, "xx") == NO_SPACE);
+    CHECK(fs_read(a, buf, sizeof buf) == 1 && buf[0] == 'x');
+    fs_close(a);
+    CHECK(fs_create(home, "large", text) == OK);
     log_text("handles passed\n");
     wait_for_input_batch();
 }

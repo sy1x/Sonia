@@ -64,6 +64,8 @@ unused arguments. No host system call numbers or handles are accepted.
 | 18 | SAVE | Path pointer | Byte count | Text value pointer | Zero |
 | 19 | LAUNCH | Path pointer | Byte count | | Replaces the foreground program |
 | 20 | ROWS | | | | Current terminal height in character rows |
+| 21 | COPY | Source path | Byte count | Destination value pointer | Zero |
+| 22 | STAT | Path pointer | Byte count | Info pointer | Entry kind |
 
 PRINT, OPEN and WRITE take explicit lengths of up to 4095 bytes, excluding
 the terminator. Embedded NUL bytes are invalid. READ accepts at most 4096
@@ -91,11 +93,41 @@ The result is 1 for a text file, 2 for a directory, or 3 for a boot
 program. End of directory returns zero without writing a name. Restart
 enumeration after mutations. Ordering follows the live directory.
 
-MOVE and SAVE take an eight-byte-aligned `struct sonia_value` with a
+MOVE, COPY and SAVE take an eight-byte-aligned `struct sonia_value` with a
 64-bit pointer and a 64-bit byte count. The nested value excludes its
-terminator and cannot contain NUL. MOVE requires an unused destination.
+terminator and cannot contain NUL. MOVE and COPY require an unused destination.
+COPY takes the exact new name, including its parent path if needed.
+It duplicates a text file or directory tree in one filesystem transaction.
+A destination inside the source tree returns `SONIA_INVALID`. Existing
+destinations return `SONIA_EXISTS`. Mount roots, system program sources
+and read-only destinations return `SONIA_DENIED`.
+
+STAT requires a writable, eight-byte-aligned `struct sonia_info` and
+returns the same positive kind codes as LIST. The four unsigned 64-bit
+fields are written in the following order.
+
+| Field | Meaning |
+| --- | --- |
+| `size` | File bytes excluding a text terminator, executable bytes, or immediate directory entries |
+| `capacity` | Maximum allocation per generation in bytes, zero without a mounted volume |
+| `free_bytes` | Capacity minus committed usage, zero without a mounted volume |
+| `read_only` | One if the mount rejects writes, zero otherwise |
+
+Versions 2 and 3 count allocated 512-byte data and index sectors.
+Version 3 also counts indirect reference pages. A read error at mount can
+leave a validated older tree accessible with `read_only` set. Reading
+and copying out are allowed. Mutations return `SONIA_DENIED`.
+Version 1 reports packed payload bytes until the first successful
+conversion. Free bytes measure room for growth. Replacing existing data
+can succeed at zero free bytes. Index growth and sector rounding can
+exhaust the budget before the sum of file lengths reaches capacity.
+The caller must still handle `SONIA_FULL` and `SONIA_IO`.
+
 SAVE creates or replaces a text file in one filesystem operation and
-accepts an empty string. It avoids a separate truncation before writing.
+accepts 0 through `SONIA_TEXT_MAX` (65,534) bytes. The kernel stages the
+entire value before replacing any data. SAVE and WRITE return `SONIA_FULL`
+if the resulting text would exceed that limit. The smaller per-call WRITE
+limit still applies. Multiple READ calls can consume a large document.
 REMOVE requires a file without live handles or an empty directory outside
 the shell's current ancestor chain. Mount permissions apply to all calls.
 

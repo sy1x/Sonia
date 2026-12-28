@@ -101,11 +101,27 @@ clean:
 test: $(IMAGE) $(BUILD)/unit
 	$(BUILD)/unit
 	$(MAKE) apps-test
+	$(MAKE) editing-test
+	$(MAKE) copy-test
 	$(MAKE) process-test
 	$(MAKE) storage-test
+	$(MAKE) allocation-test
+	$(MAKE) metadata-test
 	$(MAKE) memory-test
 
-.PHONY: storage-test apps-test
+.PHONY: storage-test apps-test editing-test copy-test allocation-test metadata-test
+metadata-test: $(IMAGE)
+	$(PYTHON) tests/storage.py $(BUILD) metadata $(VM)
+
+allocation-test: $(IMAGE)
+	$(PYTHON) tests/storage.py $(BUILD) allocation $(VM)
+
+copy-test: $(IMAGE)
+	$(PYTHON) tests/storage.py $(BUILD) copy $(VM)
+
+editing-test: $(IMAGE)
+	$(PYTHON) tests/storage.py $(BUILD) editing $(VM)
+
 apps-test: $(IMAGE)
 	$(PYTHON) tests/storage.py $(BUILD) apps $(VM)
 

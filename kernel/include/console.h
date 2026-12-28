@@ -13,6 +13,7 @@ struct display {
 };
 
 void console_init(struct display screen);
+bool console_default(void);
 bool console_resize(unsigned width, unsigned height);
 unsigned console_width(void);
 unsigned console_height(void);

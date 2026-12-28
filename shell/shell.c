@@ -7,7 +7,7 @@
 
 static struct node *cwd;
 static const char *const commands[] = {
-    "ls", "cd", "pwd", "mkdir", "write", "cat", "mv", "rm", "mem", "op", "res", "resolution", "clear"
+    "ls", "cd", "pwd", "mkdir", "write", "cat", "cp", "stat", "mv", "rm", "mem", "op", "res", "resolution", "clear"
 };
 
 static size_t length(const char *s) {
@@ -89,6 +89,13 @@ static unsigned dimension(const char **text) {
 }
 
 static enum result resolution(const char *spec) {
+    if (spec && equal(spec, "save"))
+        return fs_set_preferences((struct preferences){console_width(), console_height()});
+    if (spec && equal(spec, "reset")) {
+        if (!console_default()) return IO_ERROR;
+        if (!fs_preferences().width) return OK;
+        return fs_set_preferences((struct preferences){0});
+    }
     if (spec) {
         unsigned width = dimension(&spec);
         if (!width || (*spec != 'x' && *spec != 'X')) return INVALID;
@@ -154,7 +161,25 @@ static enum result execute(char *line) {
         }
         fs_close(file);
         output("\n");
-    } else if (equal(cmd, "mkdir") && count == 2) return fs_create(cwd, arg[1], NULL);
+    } else if (equal(cmd, "stat") && count <= 2) {
+        struct node *n = count == 2 ? fs_find(cwd, arg[1]) : cwd;
+        if (!n) return MISSING;
+        struct file_info info = fs_info(n);
+        output(fs_directory(n) ? "Directory  " : fs_program(n) ? "Program  " : "File  ");
+        number(info.size);
+        if (fs_directory(n)) output(info.size == 1 ? " entry" : " entries");
+        else output(info.size == 1 ? " byte" : " bytes");
+        if (info.read_only) output("  Read only");
+        if (info.capacity) {
+            output("  ");
+            number(info.free_bytes);
+            output(" of ");
+            number(info.capacity);
+            output(" bytes free");
+        }
+        output("\n");
+    } else if (equal(cmd, "cp") && count == 3) return fs_copy(cwd, arg[1], arg[2]);
+    else if (equal(cmd, "mkdir") && count == 2) return fs_create(cwd, arg[1], NULL);
     else if (equal(cmd, "write") && count == 3) return fs_create(cwd, arg[1], arg[2]);
     else if (equal(cmd, "mv") && count == 3) return fs_move(cwd, arg[1], arg[2]);
     else if (equal(cmd, "rm") && count == 2) return fs_remove(cwd, arg[1]);
