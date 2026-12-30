@@ -244,6 +244,10 @@ access to the terminal and writable files, including persistent user data.
 - `make -j4 allocation-test` runs eleven disposable QEMU boots. It measures
   actual block writes, injects read and write errors with QEMU blkdebug,
   exercises v1 conversion, damages data and metadata, and checks reuse.
+- `make -j4 read-recovery-test` boots a throttled disposable disk with a
+  healthy image and with errors in the newest header, index, and file
+  data. It checks that recovered files are readable and the disk is
+  unchanged.
 - `make -j4 metadata-test` runs seven QEMU boots covering v2 migration,
   multi-level page reuse, failed parent writes and cold recovery.
 - `make -j4 storage-test` runs seven QEMU boots covering the terminal,

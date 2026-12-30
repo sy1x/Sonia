@@ -1,26 +1,72 @@
 #include "block.h"
 #include "io.h"
+#include "machine.h"
 #include <stddef.h>
 
 // Secondary IDE master only. The primary channel holds the boot image.
 enum { DATA = 0x170, COUNT = 0x172, LOW, MID, HIGH, DRIVE, STATUS,
-       CONTROL = 0x376, BUSY = 128, FAULT = 32, DRQ = 8, ERROR = 1 };
+       CONTROL = 0x376, NIEN = 2, SRST = 4, BUSY = 128, FAULT = 32, DRQ = 8, ERROR = 1 };
 
 static struct block_device disk;
 
 enum phase { SELECT, TRANSFER, COMPLETE };
 
+// PIT channel 2 is reserved for polling deadlines. Keep its speaker off.
+enum { PIT_COUNTER = 0x42, PIT_COMMAND = 0x43, SPEAKER = 0x61, PIT_HZ = 1193182 };
+
+static void clock_start(void) {
+    uint8_t speaker = in8(SPEAKER) & ~3u;
+    out8(SPEAKER, speaker);
+    out8(PIT_COMMAND, 0xb4); // Channel 2, low/high bytes, rate generator.
+    out8(PIT_COUNTER, 0);
+    out8(PIT_COUNTER, 0);    // Reload after 65536 ticks.
+    out8(SPEAKER, speaker | 1);
+}
+
+static uint16_t clock_count(void) {
+    out8(PIT_COMMAND, 0x80); // Latch channel 2.
+    uint16_t low = in8(PIT_COUNTER);
+    return low | ((uint16_t)in8(PIT_COUNTER) << 8);
+}
+
+static unsigned ticks_since(uint16_t *last) {
+    uint16_t now = clock_count();
+    uint16_t elapsed = *last - now;
+    *last = now;
+    return elapsed;
+}
+
+static void delay(unsigned ticks) {
+    uint16_t last = clock_count();
+    unsigned elapsed = 0;
+    while (elapsed < ticks) elapsed += ticks_since(&last);
+}
+
 static bool ready(enum phase phase) {
     for (unsigned i = 0; i < 4; ++i) in8(CONTROL);
-    for (unsigned i = 0; i < 1000000; ++i) {
-        uint8_t status = in8(STATUS);
+    uint16_t last = clock_count();
+    unsigned elapsed = 0;
+    do {
+        uint8_t status = in8(CONTROL);
         if (!status || status == 255) return false;
-        if (status & BUSY) continue;
-        // ERR from the previous command can persist until the next command.
-        if ((status & FAULT) || (phase != SELECT && (status & ERROR))) return false;
-        if (!!(status & DRQ) == (phase == TRANSFER)) return true;
-    }
+        if (!(status & BUSY)) {
+            // ERR from the previous command can persist until the next command.
+            if ((status & FAULT) || (phase != SELECT && (status & ERROR))) return false;
+            if (!!(status & DRQ) == (phase == TRANSFER)) return true;
+        }
+        elapsed += ticks_since(&last);
+    } while (elapsed < 5 * PIT_HZ);
+    log_text("ATA command timed out\n");
     return false;
+}
+
+static void reset_channel(void) {
+    // Abort any command still in progress before trying the other generation.
+    out8(CONTROL, NIEN | SRST);
+    delay(12); // Hold SRST for at least 5 microseconds.
+    out8(CONTROL, NIEN);
+    delay(2400); // Wait at least 2 milliseconds before selecting the device.
+    (void)ready(SELECT);
 }
 
 static void receive(void *buffer) {
@@ -41,9 +87,12 @@ static bool select_sector(uint32_t lba, uint8_t opcode) {
 }
 
 static bool read_sector(uint32_t lba, void *buffer) {
-    if (!select_sector(lba, 0x20)) return false;
-    receive(buffer);
-    return ready(COMPLETE);
+    if (select_sector(lba, 0x20)) {
+        receive(buffer);
+        if (ready(COMPLETE)) return true;
+    }
+    reset_channel();
+    return false;
 }
 
 static bool write_sector(uint32_t lba, const void *buffer) {
@@ -59,7 +108,8 @@ static bool flush(void) {
 }
 
 const struct block_device *storage_probe(void) {
-    out8(CONTROL, 2);
+    clock_start();
+    out8(CONTROL, NIEN);
     out8(DRIVE, 0xa0);
     for (unsigned i = 0; i < 4; ++i) in8(CONTROL);
     out8(COUNT, 0);

@@ -414,6 +414,33 @@ index sectors, so independent backups remain necessary. The tests use
 virtual disks and cover direct references and one level of indirection.
 Physical power loss and deeper trees remain untested.
 
+## ATA read recovery under latency
+
+The v3 kernel reproduced the empty mount on a disposable two-generation
+image at four read I/O operations per second. It rejected a valid header
+and could not load the remaining generation. Throttling alone could
+trigger the failure. A separate replay with an injected index read error
+also produced the empty mount. An instrumented baseline logged two
+expirations of the polling loop before the mount failed. This established a reproducible failure
+path. The original intermittent incident had too little ATA tracing to
+confirm that it followed the same path.
+
+The old driver expired waits after a fixed number of port reads. That
+loop could expire during ordinary QEMU block latency. It could also
+return while a command was still in progress. The new driver polls
+alternate status against a PIT deadline and resets the secondary
+channel before returning a failed read. The volume layer retains the
+original error and exposes another validated generation read-only.
+
+The `read-recovery-test` suite checks the newest text on a healthy
+throttled disk. It injects asynchronous read errors independently into the
+newest header, index, and file data. Each faulted guest must expose the
+older text, reject deletion, and allow copying to temporary storage.
+The host compares the entire disk after every boot. All 51 QEMU boots
+and the native suite passed. The forced rebuild matched the boot image
+and all four ELF binaries byte for byte. The tests used disposable
+virtual disks and QEMU's IDE controller.
+
 ## Remaining decisions
 
 The project owner will specify the language and execution model before

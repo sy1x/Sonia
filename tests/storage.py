@@ -11,7 +11,7 @@ suite = sys.argv[2]
 vm = sys.argv[3:]
 
 
-def boot(mode, path=None, diagnostic=False, fault=None):
+def boot(mode, path=None, diagnostic=False, fault=None, read_rate=None):
     args = vm.copy()
     if diagnostic:
         args = [arg.replace(f'{folder}/sonia.img', f'{folder}/storage/sonia.img')
@@ -19,15 +19,42 @@ def boot(mode, path=None, diagnostic=False, fault=None):
     if fault:
         config = path.parent / 'fault.conf'
         action, lba = fault
+        immediate = 'off' if read_rate else 'on'
         config.write_text(f'[inject-error]\nevent = "none"\niotype = "{action}"\nsector = "{lba}"\n'
-                          'errno = "5"\nonce = "off"\nimmediately = "on"\n')
+                          f'errno = "5"\nonce = "off"\nimmediately = "{immediate}"\n')
         path = f'blkdebug:{config}:{path}'
     if path:
-        args += ['-drive', f'file={path},format=raw,if=none,id=userdisk',
+        drive = f'file={path},format=raw,if=none,id=userdisk'
+        if read_rate:
+            drive += f',iops_rd={read_rate}'
+        args += ['-drive', drive,
                  '-device', 'ide-hd,drive=userdisk,bus=ide.1,unit=0,serial=SONIA-USER']
     log = folder / ('boot-' + mode)
     log.mkdir(exist_ok=True)
     subprocess.run([sys.executable, 'tests/boot.py', log, mode, *args], check=True, timeout=180)
+
+
+def read_recovery(path):
+    # Independent generations make it possible to fault each layer separately.
+    image = bytearray(8192)
+    for slot, generation, index_lba, data_lba, content in (
+            (0, 1, 1, 2, b'older'), (4096, 2, 9, 10, b'newer')):
+        data = content.ljust(512, b'\0')
+        image[data_lba * 512:(data_lba + 1) * 512] = data
+        index = (struct.pack('<IHH', 0, 4, len(content) + 1) + b'note' +
+                 struct.pack('<II', data_lba, zlib.crc32(data)))
+        struct.pack_into('<I508s', image, index_lba * 512, 0, index)
+        header = struct.pack('<8sQII', b'SNIAFS02', generation, len(index), zlib.crc32(index))
+        root = struct.pack('<I', index_lba)
+        image[slot:slot + 24] = header
+        struct.pack_into('<I', image, slot + 24, zlib.crc32(header + root))
+        image[slot + 40:slot + 44] = root
+    path.write_bytes(image)
+    for mode, sector in (('slow', None), ('slow-header', 8),
+                         ('slow-index', 9), ('slow-data', 10)):
+        fault = ('read', sector) if sector is not None else None
+        boot(mode, path, fault=fault, read_rate=4)
+        assert path.read_bytes() == image
 
 
 def seed_document(path, text):
@@ -262,6 +289,9 @@ def editing(path):
 with tempfile.TemporaryDirectory(dir=folder) as tmp:
     path = Path(tmp) / 'user.img'
     subprocess.run([sys.executable, 'tools/volume.py', path], check=True)
+    if suite == 'read-recovery':
+        read_recovery(path)
+        sys.exit(0)
     if suite == 'metadata':
         metadata(path)
         sys.exit(0)

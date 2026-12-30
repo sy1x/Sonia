@@ -106,10 +106,14 @@ test: $(IMAGE) $(BUILD)/unit
 	$(MAKE) process-test
 	$(MAKE) storage-test
 	$(MAKE) allocation-test
+	$(MAKE) read-recovery-test
 	$(MAKE) metadata-test
 	$(MAKE) memory-test
 
-.PHONY: storage-test apps-test editing-test copy-test allocation-test metadata-test
+.PHONY: storage-test apps-test editing-test copy-test allocation-test metadata-test read-recovery-test
+read-recovery-test: $(IMAGE)
+	$(PYTHON) tests/storage.py $(BUILD) read-recovery $(VM)
+
 metadata-test: $(IMAGE)
 	$(PYTHON) tests/storage.py $(BUILD) metadata $(VM)
 

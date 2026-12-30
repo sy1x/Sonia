@@ -215,9 +215,19 @@ the partial command and discards input through Enter or Escape.
 
 The secondary IDE master is the only storage target. The x86-64 ATA driver
 checks IDENTIFY for LBA support and the QEMU serial `SONIA-USER`. It performs
-bounded, polled 28-bit PIO transfers and FLUSH CACHE with keyboard interrupts
-enabled. The block interface exposes capacity in 512-byte sectors, single
-sector reads and writes, and a flush operation. The guest never formats
+polled 28-bit PIO transfers and FLUSH CACHE with keyboard interrupts
+enabled. The driver measures a five-second deadline per wait with PIT
+channel 2 and polls the ATA alternate status register. The PIT runs
+with the speaker disconnected. Transfer speed and host scheduling can
+change how many polls fit inside a deadline.
+
+A failed read triggers a software reset on the secondary ATA channel.
+The reset aborts an outstanding command before the next read. The
+driver keeps ATA interrupts masked and observes the reset assertion
+and settling delays. It reports the original failure to the volume
+layer, which can validate the other generation. The block interface exposes
+capacity in 512-byte sectors, single-sector reads and writes, and a flush
+operation. The guest never formats
 a disk. The serial selects the intended device and is not authentication.
 
 ## Terminal and files
@@ -417,10 +427,8 @@ trees are released before trying the older generation. Serial diagnostics
 record rejected headers and generations. A read error on a header,
 metadata page or file sector triggers an attempt to use the other
 generation. A successful recovery after an I/O error exposes the verified
-tree read-only to prevent writes over potentially newer data. ATA drive
-selection tolerates a previous command's error bit. Command transfer and
-completion still check it. Insufficient memory stops mounting. Without a
-usable tree, `/user` stays empty and read-only.
+tree read-only to prevent writes over potentially newer data. Insufficient
+memory stops mounting. Without a usable tree, `/user` stays empty and read-only.
 
 A failed commit rolls back the in-memory mutation. I/O failures disable
 further persistent writes. If the header reached storage before an error

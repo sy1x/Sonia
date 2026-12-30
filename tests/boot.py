@@ -157,6 +157,17 @@ try:
                 'apps', 'documents', 'copying', 'copied', 'editing', 'restore', 'reset', 'unsupported', 'damaged'):
         from applications import run
         run(mode, folder, press, request, expect, enter)
+    elif mode in ('slow', 'slow-header', 'slow-index', 'slow-data'):
+        degraded = mode != 'slow'
+        expect('/user read only\n> ' if degraded else '\n> ', 45)
+        enter('cat note', 'older\n' if degraded else 'newer\n')
+        access = '  Read only' if degraded else ''
+        enter('stat note', f'File  5 bytes{access}  2560 of 3584 bytes free\n')
+        if degraded:
+            enter('rm note', 'Read only\n')
+            enter('cp note /tmp/saved')
+            enter('cat /tmp/saved', 'older\n')
+        print(mode + ' ATA read recovery passed')
     elif mode in ('index', 'indexedit', 'indexfail', 'indexrecover', 'indexbad', 'indexverify'):
         def written():
             return next(d['stats']['wr_bytes'] for d in request('query-blockstats')
