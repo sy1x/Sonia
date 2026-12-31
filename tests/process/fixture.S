@@ -16,6 +16,13 @@ _start:
     int $0x80
     cmp $SONIA_UNKNOWN, %rax
     jne failed
+    mov $SONIA_DISPLAY, %eax
+    mov $SONIA_DISPLAY_TEXT, %edi
+    mov $20, %esi
+    xor %edx, %edx
+    int $0x80
+    cmp $SONIA_DENIED, %rax
+    jne failed
     mov $SONIA_HEAP, %eax
     mov $8192, %edi
     int $0x80

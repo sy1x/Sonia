@@ -30,6 +30,7 @@ static struct gate idt[256];
 extern uintptr_t traps[32];
 extern void syscall_gate(void);
 extern void keyboard_irq(void), spurious_irq(void);
+extern void timer_irq(void);
 extern void load_tables(struct table *, struct table *);
 
 static void install(unsigned n, uintptr_t address) {
@@ -48,6 +49,7 @@ void exceptions_init(void) {
     install(128, (uintptr_t)syscall_gate);
     idt[128].flags = 0xee;
     install(33, (uintptr_t)keyboard_irq);
+    install(32, (uintptr_t)timer_irq);
     install(39, (uintptr_t)spurious_irq);
     struct table gdtr = {sizeof gdt - 1, (uintptr_t)gdt};
     struct table idtr = {sizeof idt - 1, (uintptr_t)idt};

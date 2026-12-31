@@ -83,9 +83,10 @@ facilities. Hardware interrupt handlers must not allocate.
 ## Foreground execution
 
 The shell resolves `op path` in its current directory. The default image
-packages Editor, Files, Compiler and Browser as separate ELF64 files in the EFI
-partition. The image builder lists both and any additional components
-as Limine modules. The boot adapter copies their basenames,
+packages Editor, Files, Compiler, Browser and Options as separate ELF64 files in the EFI
+partition. The image builder lists these and any additional components
+as Limine modules and marks the bundled tools in their module strings. The boot
+adapter copies their basenames and tool flags,
 maps their original frames read-only and non-executable, and publishes
 borrowed byte ranges under `/system`. Module bytes remain resident for the
 boot session. No module is executed during boot. The persistent filesystem
@@ -132,7 +133,7 @@ cleanup path. No scheduler, timer preemption or nested execution is present.
 
 ## Application boundary
 
-The build links all four executables under `build/apps/` independently.
+The build links all five executables under `build/apps/` independently.
 Each ELF includes its own entry stub and the small terminal and prompt
 routines in `apps/ui.c`. Application compilation uses the public include
 directory and freestanding compiler headers. The programs use the same
@@ -141,7 +142,7 @@ No application code is linked into the kernel. The C implementation of
 these system components does not define the future application language.
 
 The shell accepts a program and at most one argument. It resolves bare
-`editor`, `files`, `compiler` and `browser` names to their system paths. The file tree classifies
+`editor`, `files`, `compiler`, `browser` and `options` names to their system paths. The file tree classifies
 direct children of `/system` published from boot modules as executable
 candidates. The loader still validates their contents. Directories select
 Files, while ordinary documents select Editor. In each case the supplied
@@ -165,23 +166,24 @@ releasing descriptors and pages, before the shell resolves the target in
 an iterative loop. There is no suspended Files instance. Exiting Editor
 returns to the command prompt.
 
-The user-side terminal code queries ROWS and allocates the cell cache
+The user-side terminal code queries COLUMNS and ROWS and allocates the cell cache
 from the private user heap. It skips unchanged glyphs. Editor, Compiler
 and Files reserve one row each for the title and status, leaving 43 body
 rows at the default resolution.
 
 Editor and Compiler link the same document engine into their respective
-executables. Each process has a private text buffer, byte cursor, preferred
-column and scroll offsets. It stages a newly opened document before
-replacing the current one. Normal close and replacement ask before
-discarding edits. Forced interruption bypasses these prompts. Compiler
-also reports the current line and column. No parser, language rules,
-source extensions, compiler backend or generated artifacts are involved.
+executables. Each document has a private text buffer, byte cursor, preferred
+column and scroll offsets. Compiler uses a document per tab and a draft
+document for the shortcut maker. It parses navigation buttons in the live
+preview and dispatches console commands against the current project.
+Normal close and replacement ask before discarding edits.
 
 Both editors read chunks of up to 4096 bytes into a staging buffer and
 validate the complete ASCII document before replacing the active buffer.
-A single SAVE submits the complete text. The user heap holds the cell
-cache followed by a growing history of edit records. Each record stores
+A single SAVE submits the complete text. Compiler saves multi-tab projects
+and shortcuts as length-prefixed text records under a versioned header.
+Projects consisting of a single Main tab can use plain text. The user heap
+holds the cell cache followed by each document's history. Each record stores
 the edit position, prior cursor, character and signed repetition count.
 Tab padding is one edit. Undo applies the inverse operation and restores
 the prior cursor. Redo reapplies the edit. Saving marks a history position.
@@ -232,12 +234,15 @@ a disk. The serial selects the intended device and is not authentication.
 
 ## Terminal and files
 
-The console owns a heap-allocated grid with 80 columns. Each cell stores
-a 32-bit character and an inverse attribute. The cell side in pixels is the
-smaller of floor(width / 80) and floor(height / 25). The grid uses as many
-complete rows as fit, centered over any remaining pixels. Both axes use
-the same nearest-neighbor sampling of the 8×8 ASCII bitmap. At 1280×720
-each bitmap pixel is a 2×2 square, giving 16×16 cells and 45 rows.
+The console owns a heap-allocated grid. Each cell stores a 32-bit character
+and an inverse attribute. Automatic sizing keeps 80 columns and sets the
+cell side to the smaller of floor(width / 80) and floor(height / 25).
+With an explicit `textsize`, all complete rows and columns fit into a
+centered grid. The renderer limits the side to keep at least 40 columns
+and 25 rows while retaining the requested size for future mode changes.
+At 1280×720 the default is 16×16 cells and 45 rows. The renderer samples
+an 8×8 ASCII bitmap and raises the lowercase x-height by one pixel per
+16 pixels of cell size.
 The cursor inverts the last source row. The renderer respects the stride
 returned at boot and skips unchanged cells during edits and scrolling.
 
@@ -250,7 +255,7 @@ and pixel depth. Only a matching adapter permits mapping the full video
 memory aperture. Otherwise the kernel maps only the supplied framebuffer
 and retains its boot mode. Video memory stays supervisor-only and NX.
 
-The shell parses `res WIDTHxHEIGHT` or its `resolution` alias. Width must be
+The shell parses `res WIDTHxHEIGHT`. Width must be
 a multiple of eight. The minimum is 640×400. The driver checks the mode
 against adapter limits and available video memory. The console allocates a
 replacement grid before switching. The driver programs the linear display,
@@ -261,10 +266,16 @@ The console retains the original firmware dimensions. After mounting
 `/user`, the kernel tries the saved mode before starting the shell. Rejected
 modes leave the boot display active and generate a serial diagnostic.
 Applications query geometry on launch and never access display registers
-or framebuffer memory. The shell changes modes temporarily. Only `res save`
-records the current dimensions. `res reset` switches back to the boot mode
+or framebuffer memory. The shell and Options share the same functions for
+applying a resolution or text size and committing the preference. Options
+queries the geometry again after each change and resizes its cell cache. The explicit
+`res save` and `textsize save` commands remain available for retries.
+`res reset` switches back to the boot mode
 before clearing the preference. If the commit fails, the live mode still
-changes and the shell reports the error.
+changes and the shell reports the error. Text size changes reuse the grid
+allocation path without programming the adapter. The kernel applies a
+saved text size after the resolution. Each save or reset preserves the
+other saved setting.
 
 ## Mounts and handles
 
@@ -342,10 +353,10 @@ one empty generation numbered 1. Fields are little-endian.
 | 16 | 32-bit index length in bytes |
 | 20 | CRC-32 of the logical index, excluding padding and reference pages |
 | 24 | CRC-32 of bytes 0–23 concatenated with bytes 40–511 |
-| 28 | Optional four-byte tag `RES1` |
+| 28 | Optional `RES1` or `TX` followed by a 16-bit text size |
 | 32 | Unsigned 16-bit width in pixels |
 | 34 | Unsigned 16-bit height in pixels |
-| 36 | CRC-32 of bytes 32–35 |
+| 36 | CRC-32 of bytes 32–35 for `RES1` or 28–35 for `TX` |
 | 40 | Up to 59 root references, unused bytes zero |
 
 ### Metadata pages

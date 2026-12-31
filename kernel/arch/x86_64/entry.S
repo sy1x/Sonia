@@ -97,6 +97,15 @@ invalid_return:
     mov $-1, %edi
     jmp user_leave
 
+.global timer_irq
+timer_irq:
+    pushq %rax
+    incq timer_ticks(%rip)
+    movb $0x20, %al
+    outb %al, $0x20
+    popq %rax
+    jmp interrupt_return
+
 // One suspended foreground caller. RSP0 points below its saved registers.
 .bss
 .balign 8

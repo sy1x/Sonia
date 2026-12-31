@@ -54,6 +54,7 @@ _Noreturn void boot(void) {
         struct module *next;
         void *data;
         size_t size;
+        bool tool;
         char name[256];
     } *list = NULL;
     if (modules.response) {
@@ -65,9 +66,12 @@ _Noreturn void boot(void) {
             list = m;
             m->data = file->address;
             m->size = file->size;
-            for (size_t j = 0; file->cmdline[j]; ++j) {
+            const char *name = file->cmdline;
+            m->tool = *name == '+';
+            if (m->tool) ++name;
+            for (size_t j = 0; name[j]; ++j) {
                 if (j >= sizeof m->name - 1) panic("module name");
-                m->name[j] = file->cmdline[j];
+                m->name[j] = name[j];
             }
             vm_module((uintptr_t)m->data, m->size);
         }
@@ -78,7 +82,7 @@ _Noreturn void boot(void) {
     while (list) {
         struct module *m = list;
         list = m->next;
-        if (!fs_publish(m->name, m->data, m->size)) panic("system module");
+        if (!fs_publish(m->name, m->data, m->size, m->tool)) panic("system module");
         page_free(m);
     }
     kernel_main(screen);

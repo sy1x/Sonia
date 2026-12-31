@@ -23,6 +23,8 @@ _Noreturn void kernel_main(struct display screen) {
         struct preferences saved = fs_preferences();
         if (saved.width && !console_resize(saved.width, saved.height))
             log_text("saved display unavailable\n");
+        if (saved.text_size && !console_set_text_size(saved.text_size))
+            log_text("saved text size unavailable\n");
     }
 #ifdef TEST_STORAGE
     extern void storage_test(void);

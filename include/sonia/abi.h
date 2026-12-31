@@ -13,6 +13,10 @@
 #define SONIA_POSITION  10
 #define SONIA_CELL      11
 
+#define SONIA_KEY_SHIFT_TAP 1
+#define SONIA_KEY_TIMED 2
+#define SONIA_SHIFT_TAP 265
+
 #define SONIA_READ_ONLY 0
 #define SONIA_READ_WRITE 1
 #define SONIA_REPLACE 2
@@ -38,6 +42,12 @@
 #define SONIA_ROWS      20
 #define SONIA_COPY      21
 #define SONIA_STAT      22
+#define SONIA_COLUMNS   23
+#define SONIA_DISPLAY   24
+
+#define SONIA_DISPLAY_GET  0
+#define SONIA_DISPLAY_MODE 1
+#define SONIA_DISPLAY_TEXT 2
 
 #define SONIA_EXISTS   -10
 #define SONIA_BUSY     -11
@@ -52,6 +62,10 @@
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
+
+struct sonia_display {
+    uint32_t width, height, size, requested, limit;
+};
 
 struct sonia_info {
     uint64_t size, capacity, free_bytes, read_only;

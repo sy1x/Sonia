@@ -25,10 +25,10 @@ def request(action, **args):
             return reply['return']
 
 
-def expect(suffix, timeout=5):
+def expect(suffix, timeout=5, offset=0):
     start = time.monotonic()
     while True:
-        data = serial.read_bytes().replace(b'\r', b'')
+        data = serial.read_bytes()[offset:].replace(b'\r', b'')
         if data.endswith(suffix.encode()):
             return
         if vm.poll() is not None or time.monotonic() - start > timeout:
@@ -48,6 +48,14 @@ def enter(line, result='', keys=None):
         press(aliases.get(k, k))
     press('ret')
     expect('> ' + line + '\n' + result + '> ')
+
+
+def power_off(command):
+    for key in command:
+        press(key)
+    press('ret')
+    assert vm.wait(timeout=10) == 0
+    assert serial.read_text().endswith('> ' + command + '\n')
 
 
 def screen():
@@ -74,9 +82,19 @@ def screen():
 def normal():
     expect('\n> ', 45)
     initial = screen()
+    enter('help', 'ls [path|/pgm|/tl]\ncd path\npwd\nmkdir path\nwrite path "text"\ncat path\n'
+          'cp source destination\nstat [path]\nmv source destination\nrm path\nmem\n'
+          'op path [argument]\noptions\nres [WIDTHxHEIGHT|save|reset]\n'
+          'textsize [PIXELS|auto|save|reset]\n'
+          'shutdown (or sd)\nrestart (or rs)\nhelp\nclear (or cl)\n',
+          ['shift+tab', 'shift+tab'])
+    enter('help ls', 'Invalid argument\n')
+    enter('resolution', 'Unknown command\n')
     enter('pwd', '/user\n', ['p', 'd', 'left', 'w'])
     enter('pwd', '/user\n', ['up'])
     enter('ls /', 'system/\nuser/\ntmp/\n', ['x', 'esc', 'tab', ' ', '/'])
+    enter('ls /tl', 'editor\nfiles\ncompiler\nbrowser\noptions\n')
+    enter('ls /pgm')
     enter('mkdir test')
     enter('cd test')
     enter('write "one file" "two words"')
@@ -94,12 +112,39 @@ def normal():
     enter('rm long')
     enter('clear', keys=['shift+tab'])
     assert screen() == initial
+    enter('pwd', '/user\n')
+    enter('cl')
+    assert screen() == initial
+    enter('res 1024x768')
+    enter('textsize 20')
+    for command in ('restart', 'rs'):
+        offset = serial.stat().st_size
+        for key in command:
+            press(key)
+        press('ret')
+        expect('\n> ', 45, offset=offset)
+        assert b'kernel paging active' in serial.read_bytes()[offset:]
+        if command == 'restart':
+            enter('res', '1024x768\n')
+            enter('textsize', '20 px, range 8-25\n')
+            enter('textsize auto')
+            enter('res reset')
+        else:
+            enter('res', '1280x720\n')
+            enter('textsize', '16 px (auto), range 8-28\n')
+    power_off('shutdown')
     print('UEFI boot, prompt, keyboard, shell and RAM files passed')
 
 
 def process_test():
     expect('\n> ', 45)
     enter('cd /system')
+    tools = 'editor\nfiles\ncompiler\nbrowser\noptions\n'
+    programs = ('check\nkernel\nreadonly\nguard\nnx\nprivileged\nloop\nkey\nterm\ndropped\nbadstack\n'
+                'short\nmachine\ntable\ndynamic\nwx\noutside\nalign\nentry\noverlap\nrange\nhuge\n')
+    enter('ls /tl', tools)
+    enter('ls /pgm', programs)
+    enter('ls', tools + programs)
 
     def start(name):
         for k in 'op ' + name:
@@ -259,9 +304,13 @@ try:
     elif mode in ('invalid', 'missing', 'shared', 'brokenv2'):
         expect('/user read only\n> ', 45)
         enter('res save', 'Read only\n')
+        enter('textsize 20', 'Display setting applied but not saved. Read only\n')
+        enter('textsize', '20 px, range 8-28\n')
         enter('write x y', 'Read only\n')
         enter('write /tmp/x ok')
         enter('cat /tmp/x', 'ok\n')
+        if mode == 'missing':
+            power_off('sd')
         print(mode + ' media passed')
     else:
         case = int(mode)

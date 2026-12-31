@@ -234,10 +234,10 @@ uneven thickness even though both axes use identical sampling.
 
 ## Display recovery, document editing and storage
 
-Resolution changes remain temporary until `res save`. The user volume
-header now holds an optional, independently checksummed display setting.
+The shell saves resolution and text size automatically. The user volume
+header holds optional, independently checksummed display settings.
 Boot reads it after mounting the newest valid file tree. `res reset`
-returns to the firmware dimensions and clears the setting.
+returns to the firmware dimensions and clears the resolution preference.
 
 Editor and Compiler share undo, redo and case-sensitive text search.
 History grows in the foreground process heap. Both programs now read

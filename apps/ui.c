@@ -40,50 +40,55 @@ const char *error_text(long code) {
 }
 
 // Retain the last cells to avoid a privilege transition for every unchanged glyph.
-unsigned height;
-static uint16_t (*screen)[WIDTH];
+unsigned width, height;
+static uint16_t *screen;
 
 // The screen cache stays at the heap base while application storage grows.
 void *workspace(size_t bytes) {
-    size_t prefix = height * sizeof *screen;
+    size_t prefix = (size_t)width * height * sizeof *screen;
+    prefix = (prefix + 15) & ~(size_t)15;
     if (bytes > SIZE_MAX - prefix) return NULL;
     long base = call(SONIA_HEAP, prefix + bytes, 0, 0);
     return base < 0 ? NULL : (void *)((uintptr_t)base + prefix);
 }
 
 void highlight(unsigned row, unsigned x, size_t count) {
-    while (x < WIDTH && count--) {
-        screen[row][x] |= 256;
-        call(SONIA_CELL, x, row, screen[row][x]);
+    while (x < width && count--) {
+        screen[row * width + x] |= 256;
+        call(SONIA_CELL, x, row, screen[row * width + x]);
         ++x;
     }
 }
 
 void reset(void) {
-    if (!screen) {
-        height = call(SONIA_ROWS, 0, 0, 0);
-        long base = call(SONIA_HEAP, height * sizeof *screen, 0, 0);
+    unsigned columns = call(SONIA_COLUMNS, 0, 0, 0);
+    unsigned rows = call(SONIA_ROWS, 0, 0, 0);
+    if (!screen || columns != width || rows != height) {
+        width = columns;
+        height = rows;
+        long base = call(SONIA_HEAP, (size_t)width * height * sizeof *screen, 0, 0);
         if (base < 0) call(SONIA_EXIT, 1, 0, 0);
         screen = (void *)base;
     }
     call(SONIA_CLEAR, 0, 0, 0);
     for (unsigned y = 0; y < height; ++y)
-        for (unsigned x = 0; x < WIDTH; ++x) screen[y][x] = ' ';
+        for (unsigned x = 0; x < width; ++x) screen[y * width + x] = ' ';
 }
 
 int key(void) { return call(SONIA_KEY, 0, 0, 0); }
+int shift_key(void) { return call(SONIA_KEY, SONIA_KEY_SHIFT_TAP, 0, 0); }
 void cursor(unsigned x, unsigned y) { call(SONIA_POSITION, x, y, 0); }
 
 void line(unsigned row, const char *prefix, const char *text, size_t size, bool inverse) {
-    for (unsigned x = 0; x < WIDTH; ++x) {
+    for (unsigned x = 0; x < width; ++x) {
         int ch = ' ';
         if (*prefix) ch = *prefix++;
         else if (size) { ch = *text++; --size; }
         if (ch < 32 || ch > 126) ch = '?';
         if (inverse) ch |= 256;
-        if (screen[row][x] == ch) continue;
+        if (screen[row * width + x] == ch) continue;
         call(SONIA_CELL, x, row, ch);
-        screen[row][x] = ch;
+        screen[row * width + x] = ch;
     }
 }
 
@@ -103,7 +108,7 @@ bool prompt(const char *label, char *value, size_t capacity) {
     unsigned start = length(label);
     for (;;) {
         if (pos < offset) offset = pos;
-        if (pos - offset >= WIDTH - start) offset = pos - (WIDTH - start) + 1;
+        if (pos - offset >= width - start) offset = pos - (width - start) + 1;
         line(height - 1, label, value + offset, n - offset, false);
         cursor(start + pos - offset, height - 1);
         int c = key();

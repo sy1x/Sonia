@@ -41,7 +41,7 @@ static long render(void) {
     if (position < top) top = position;
     if (position - top >= (height - 2)) top = position - (height - 2) + 1;
     size_t len = length(directory);
-    size_t skip = len > WIDTH - 9 ? len - (WIDTH - 9) : 0;
+    size_t skip = len > width - 9 ? len - (width - 9) : 0;
     line(0, "Files    ", directory + skip, len - skip, false);
     long current = 0;
     bool more = true;
@@ -60,9 +60,9 @@ static long render(void) {
         }
         line(i + 1, "", label, size, active);
     }
-    status(message ? message : "Tab Storage ^N File ^G Dir ^P Copy ^R Move ^T Info ^D Delete Esc Close");
+    status(message ? message : width < 70 ? "Tab Storage ^N File ^G Dir Esc Close" : "Tab Storage ^N File ^G Dir ^P Copy ^R Move ^T Info ^D Delete Esc Close");
     message = NULL;
-    cursor(WIDTH - 1, 1 + position - top);
+    cursor(width - 1, 1 + position - top);
     return current;
 }
 
@@ -86,7 +86,7 @@ static char *decimal(char *out, uint64_t n) {
 }
 
 static void details(const char *path) {
-    static char text[WIDTH + 1];
+    static char text[96];
     struct sonia_info info;
     long type = path_call(SONIA_STAT, path, &info);
     if (type < 0) { message = error_text(type); return; }

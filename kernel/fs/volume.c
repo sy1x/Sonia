@@ -7,6 +7,7 @@
 #define CHAIN 0x3230534641494e53ull
 #define MAGIC 0x3330534641494e53ull
 #define SETTINGS_TAG 0x31534552u
+#define TEXT_TAG 0x5854u  // TX followed by a 16-bit cell size.
 
 struct block {
     uint32_t lba, checksum;
@@ -23,8 +24,10 @@ enum {
 struct header {
     uint64_t magic, generation;
     uint32_t bytes, data_crc, header_crc;
-    uint32_t settings_tag;
-    struct preferences settings;
+    struct {
+        uint32_t tag;
+        struct { uint16_t width, height; } mode;
+    } settings;
     uint32_t settings_crc;
     struct block roots[ROOTS];
 };
@@ -332,9 +335,15 @@ static __attribute__((noinline)) enum result restore(struct node *root, uint32_t
     active = slot;
     committed_bytes = h->magic == LEGACY ? h->bytes : a.sectors * SECTOR_BYTES;
     volume_preferences = (struct preferences){0};
-    if (h->settings_tag == SETTINGS_TAG &&
-        h->settings_crc == crc(&h->settings, sizeof h->settings))
-        volume_preferences = h->settings;
+    bool legacy_mode = h->settings.tag == SETTINGS_TAG &&
+        h->settings_crc == crc(&h->settings.mode, sizeof h->settings.mode);
+    bool with_text = (h->settings.tag & UINT16_MAX) == TEXT_TAG &&
+        h->settings_crc == crc(&h->settings, sizeof h->settings);
+    if (legacy_mode || with_text) {
+        volume_preferences.width = h->settings.mode.width;
+        volume_preferences.height = h->settings.mode.height;
+        if (with_text) volume_preferences.text_size = h->settings.tag >> 16;
+    }
     return OK;
 }
 
@@ -515,9 +524,16 @@ enum result volume_save(struct node *root) {
     h.generation = generation + 1;
     h.data_crc = crc(a.index, h.bytes);
     h.header_crc = header_crc(&h);
-    h.settings = volume_preferences;
-    h.settings_tag = h.settings.width ? SETTINGS_TAG : 0;
-    h.settings_crc = h.settings_tag ? crc(&h.settings, sizeof h.settings) : 0;
+    h.settings.tag = h.settings_crc = 0;
+    h.settings.mode.width = volume_preferences.width;
+    h.settings.mode.height = volume_preferences.height;
+    if (volume_preferences.text_size) {
+        h.settings.tag = TEXT_TAG | ((uint32_t)volume_preferences.text_size << 16);
+        h.settings_crc = crc(&h.settings, sizeof h.settings);
+    } else if (volume_preferences.width) {
+        h.settings.tag = SETTINGS_TAG;
+        h.settings_crc = crc(&h.settings.mode, sizeof h.settings.mode);
+    }
     uint32_t slot = active ? 0 : device->sectors / 2;
     if (!write_checked(slot, &h) || !device->flush()) {
         release(&a);

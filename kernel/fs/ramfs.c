@@ -120,7 +120,8 @@ enum result fs_set_preferences(struct preferences value) {
     struct mount *m = mount_of(&user_dir);
     if (m->read_only) return READ_ONLY;
     struct preferences previous = volume_preferences;
-    if (value.width == previous.width && value.height == previous.height) return OK;
+    if (value.width == previous.width && value.height == previous.height &&
+        value.text_size == previous.text_size) return OK;
     volume_preferences = value;
     enum result result = sync_mount(m);
     if (result != OK) volume_preferences = previous;
@@ -388,7 +389,7 @@ enum result fs_move(struct node *cwd, const char *from, const char *to) {
     return result;
 }
 
-bool fs_publish(const char *name, void *data, size_t size) {
+bool fs_publish(const char *name, void *data, size_t size, bool tool) {
     if (!*name || equal(name, ".") || equal(name, "..") || child(&system_dir, name))
         return false;
     for (size_t i = 0; name[i]; ++i)
@@ -397,6 +398,7 @@ bool fs_publish(const char *name, void *data, size_t size) {
     if (!n) return false;
     n->data = data;
     n->length = size;
+    n->tool = tool;
     return true;
 }
 
@@ -407,4 +409,8 @@ const unsigned char *fs_image(struct node *n, size_t *size) {
 
 bool fs_program(struct node *node) {
     return node->parent == &system_dir && node->data;
+}
+
+bool fs_tool(struct node *node) {
+    return node->tool;
 }

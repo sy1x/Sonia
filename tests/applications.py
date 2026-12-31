@@ -10,6 +10,7 @@ def run(mode, folder, press, request, expect, enter):
     assert len(font) == 1024
 
     width, height = 1280, 720
+    text_size = 0
 
     def capture():
         shot = folder / 'screen.ppm'
@@ -18,9 +19,10 @@ def run(mode, folder, press, request, expect, enter):
         assert header == b'P6' and maximum == b'255'
         return tuple(map(int, dimensions.split())), pixels
 
-    def check(row, text, inverse=False):
-        side = min(width // 80, height // 25)
-        x0 = (width - side * 80) // 2
+    def check(row, text, inverse=False, column=0):
+        side = min(text_size, width // 40, height // 25) if text_size else min(width // 80, height // 25)
+        columns = width // side if text_size else 80
+        x0 = (width - side * columns) // 2
         y0 = (height % side) // 2
         deadline = time.monotonic() + 6
         while time.monotonic() < deadline:
@@ -29,7 +31,7 @@ def run(mode, folder, press, request, expect, enter):
             if dimensions != (width, height):
                 continue
             # Compare every pixel except the final source row under the cursor.
-            for index, ch in enumerate(text):
+            for index, ch in enumerate(text, column):
                 for v in range(side):
                     y = v * 8 // side
                     # Lowercase rows 2 and 3 start one pixel earlier at 16 px.
@@ -57,11 +59,19 @@ def run(mode, folder, press, request, expect, enter):
         enter(f'res {w}x{h}')
         width, height = w, h
         check(0, '> ')
-        enter('resolution', f'{w}x{h}\n')
+        enter('res', f'{w}x{h}\n')
 
     def type_text(s):
+        keys = {' ': 'spc', '/': 'slash', '\n': 'ret', '.': 'dot',
+                '"': 'shift+apostrophe', '(': 'shift+9', ')': 'shift+0',
+                '[': 'bracket_left', ']': 'bracket_right', '!': 'shift+1'}
         for c in s:
-            press({' ': 'spc', '/': 'slash', '\n': 'ret', '.': 'dot'}.get(c, c))
+            press('shift+' + c.lower() if c.isupper() else keys.get(c, c))
+
+    def compiler_command(command):
+        press('shift')
+        check(44, 'Sonia>  ')
+        type_text(command + '\n')
 
     def open_app(name):
         type_text('op ' + name + '\n')
@@ -151,7 +161,7 @@ def run(mode, folder, press, request, expect, enter):
         enter('cat "b copy"', 'yz\n')
         enter('stat back/b', 'File  6 bytes  4191744 of 4193792 bytes free\n')
         enter('stat /tmp', 'Directory  0 entries\n')
-        enter('stat /system', 'Directory  4 entries  Read only\n')
+        enter('stat /system', 'Directory  5 entries  Read only\n')
         print('Copied tree, sibling order and restored free space passed')
     elif mode == 'editing':
         open_app('large')
@@ -200,7 +210,7 @@ def run(mode, folder, press, request, expect, enter):
         check(2, 'one', True)
         press('ctrl+g')
         check(1, 'one', True)
-        press('tab')
+        press('ctrl+t')
         check(1, '    one')
         press('ctrl+z')
         check(1, 'one ')
@@ -232,7 +242,7 @@ def run(mode, folder, press, request, expect, enter):
         enter('cat marker', 'ok\n')
         print(mode + ' display fallback with newest files passed')
     elif mode == 'apps':
-        enter('ls /system', 'editor\nfiles\ncompiler\nbrowser\n')
+        enter('ls /system', 'editor\nfiles\ncompiler\nbrowser\noptions\n')
         open_app('editor')
         check(0, 'Editor', True)
         type_text('ac')
@@ -307,14 +317,81 @@ def run(mode, folder, press, request, expect, enter):
         check(44, 'Saved')
         close()
         enter('cat docs/new', 'abcz\nline2\n')
-        open_app('compiler source')
-        check(0, 'Compiler    source', True)
+        open_app('compiler source.hx')
+        check(0, 'Compiler    source.hx', True)
         type_text('first\nsecond')
         check(44, 'Ln 2  Col 7')
         press('ctrl+s')
         check(44, 'Saved')
         close()
-        enter('cat source', 'first\nsecond\n')
+        enter('cat source.hx', 'first\nsecond\n')
+        open_app('compiler')
+        type_text('Start /!(flicker)/ end')
+        press('ctrl+p')
+        check(1, 'Start ! end')
+        check(1, 'Start   end')
+        check(1, 'Start ! end')
+        press('esc')
+        press('esc')
+        press('y')
+        expect('\n> ')
+        open_app('compiler project')
+        press('tab')
+        check(44, 'New tab name')
+        type_text('Settings\n')
+        type_text('Settings page\ntab([Main])("Back")')
+        press('tab')
+        type_text('tab(["Settings"])("Open settings")')
+        press('ctrl+p')
+        check(0, 'Preview    Main', True)
+        check(1, 'Open settings', True)
+        press('ret')
+        check(0, 'Preview    Settings', True)
+        check(1, 'Settings page')
+        press('down')
+        check(2, 'Back', True)
+        press('ret')
+        check(0, 'Preview    Main', True)
+        press('ctrl+p')
+        compiler_command('tab mk "Temp"')
+        type_text('temporary')
+        compiler_command('tab "Main"')
+        press('ctrl+z')
+        check(1, 'tab(["Settings"])("Open settings" ')
+        press('ctrl+y')
+        compiler_command('sts new "Switch"')
+        check(0, 'Shortcut Maker', True)
+        type_text('tab rm "Temp"\ntab "Settings"')
+        press('ctrl+s')
+        compiler_command('sts "Switch"')
+        check(1, 'Settings page')
+        compiler_command('tab "Temp"')
+        check(44, 'Tab not found')
+        press('ctrl+s')
+        check(44, 'Saved')
+        close()
+        open_app('project.hx')
+        check(0, 'Open settings', True)
+        press('ret')
+        check(0, 'Settings page')
+        press('down')
+        check(1, 'Back', True)
+        press('ret')
+        check(0, 'Open settings', True)
+        close()
+        open_app('compiler project.hx')
+        press('ctrl+p')
+        press('ret')
+        check(0, 'Preview    Settings', True)
+        press('esc')
+        compiler_command('sts "Switch"')
+        check(44, 'Tab not found')
+        compiler_command('sts rm "Switch"')
+        compiler_command('sts "Switch"')
+        check(44, 'Shortcut not found')
+        press('esc')
+        press('y')
+        expect('\n> ')
         open_app('browser')
         time.sleep(.25)
         dimensions, pixels = capture()
@@ -323,8 +400,70 @@ def run(mode, folder, press, request, expect, enter):
         type_text('abc')
         assert capture()[1] == pixels
         close()
-        print('Editor, Files, Compiler editing and empty Browser passed')
+        enter('textsize', '16 px (auto), range 8-28\n')
+        enter('textsize 7', 'Invalid argument\n')
+        enter('textsize 29', 'Invalid argument\n')
+        enter('textsize 12')
+        text_size = 12
+        open_app('files')
+        check(0, 'Files    /user')
+        check(59, 'Tab Storage')
+        close()
+        enter('textsize 24')
+        text_size = 24
+        open_app('editor docs/new')
+        check(1, 'abcz')
+        check(29, '^O Open')
+        close()
+        type_text('options\n')
+        check(0, 'Options', True)
+        check(2, '  Resolution')
+        check(2, '1280x720', True, 23)
+        press('down')
+        check(3, '24 px', True, 24)
+        press('left')
+        text_size = 23
+        check(3, '23 px', True, 24)
+        press('up')
+        press('left')
+        width, height = 1152, 864
+        check(2, '1152x864', True, 23)
+        press('left')
+        width, height = 1024, 768
+        check(2, '1024x768', True, 23)
+        close()
+        print('Editor, Files, Compiler, Browser and Options passed')
     else:
+        width, height = 1024, 768
+        text_size = 23
+        check(0, '> ')
+        enter('res', '1024x768\n')
+        enter('textsize', '23 px, range 8-25\n')
+        open_app('options')
+        check(0, 'Options', True)
+        press('down')
+        press('home')
+        text_size = 0
+        check(3, 'Auto (12 px)', True, 21)
+        close()
+        enter('textsize 24')
+        text_size = 24
+        resolution(800, 600)
+        enter('textsize', '20 px (requested 24), range 8-20\n')
+        open_app('editor')
+        type_text('a' * 40 + 'b')
+        check(1, 'a' * 38 + 'b')
+        press('home')
+        check(1, 'a' * 40)
+        press('esc')
+        press('y')
+        expect('\n> ')
+        enter('res reset')
+        width, height = 1280, 720
+        check(0, '> ')
+        enter('textsize reset')
+        text_size = 0
+        check(0, '> ')
         enter('res', '1280x720\n')
         enter('res 0x0', 'Invalid argument\n')
         enter('res 641x480', 'Unsupported resolution\n')
@@ -332,8 +471,8 @@ def run(mode, folder, press, request, expect, enter):
         enter('res 1024x768x32', 'Invalid argument\n')
         enter('res', '1280x720\n')
         resolution(1024, 768)
-        open_app('compiler source')
-        check(0, 'Compiler    source', True)
+        open_app('compiler source.hx')
+        check(0, 'Compiler    source.hx', True)
         check(1, 'first')
         check(2, 'second')
         check(63, 'Ln 1  Col 1')
@@ -343,7 +482,7 @@ def run(mode, folder, press, request, expect, enter):
         check(63, 'Discard changes?')
         press('y')
         expect('\n> ')
-        enter('cat source', 'first\nsecond\n')
+        enter('cat source.hx', 'first\nsecond\n')
         resolution(1920, 1080)
         open_app('files')
         check(0, 'Files    /user')

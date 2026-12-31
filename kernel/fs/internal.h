@@ -10,6 +10,7 @@ struct node {
     uint64_t generation;
     size_t record_offset;
     const char *previous; // Valid only while committing a replacement buffer.
+    bool tool;
 };
 
 struct node *child(struct node *parent, const char *name);

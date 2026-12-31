@@ -1,5 +1,5 @@
 #include "document.h"
 
 int main(void) {
-    return edit_document("Editor", false);
+    return edit_document("Editor", NULL);
 }

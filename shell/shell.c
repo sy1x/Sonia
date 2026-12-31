@@ -4,10 +4,37 @@
 #include "machine.h"
 #include "pages.h"
 #include "fs.h"
+#include "settings.h"
+#include <sonia/abi.h>
 
 static struct node *cwd;
-static const char *const commands[] = {
-    "ls", "cd", "pwd", "mkdir", "write", "cat", "cp", "stat", "mv", "rm", "mem", "op", "res", "resolution", "clear"
+static const struct {
+    const char *name;
+    // A null suffix means this spelling is already shown on another help line.
+    const char *help_suffix;
+} commands[] = {
+    {"ls", " [path|/pgm|/tl]"},
+    {"cd", " path"},
+    {"pwd", ""},
+    {"mkdir", " path"},
+    {"write", " path \"text\""},
+    {"cat", " path"},
+    {"cp", " source destination"},
+    {"stat", " [path]"},
+    {"mv", " source destination"},
+    {"rm", " path"},
+    {"mem", ""},
+    {"op", " path [argument]"},
+    {"options", ""},
+    {"res", " [WIDTHxHEIGHT|save|reset]"},
+    {"textsize", " [PIXELS|auto|save|reset]"},
+    {"shutdown", " (or sd)"},
+    {"sd", NULL},
+    {"restart", " (or rs)"},
+    {"rs", NULL},
+    {"cl", NULL},
+    {"help", ""},
+    {"clear", " (or cl)"},
 };
 
 static size_t length(const char *s) {
@@ -40,6 +67,7 @@ static void pwd(void) {
 }
 
 static enum result run(const char *path, const char *argument) {
+    static char project_path[SONIA_PATH_BYTES];
     for (;;) {
         struct node *program;
         if (equal(path, "editor") || equal(path, "Editor"))
@@ -50,12 +78,22 @@ static enum result run(const char *path, const char *argument) {
             program = fs_find(cwd, "/system/compiler");
         else if (equal(path, "browser") || equal(path, "Browser"))
             program = fs_find(cwd, "/system/browser");
+        else if (equal(path, "options") || equal(path, "Options"))
+            program = fs_find(cwd, "/system/options");
         else program = fs_find(cwd, path);
         if (!program) return MISSING;
         if (!fs_program(program)) {
             if (argument) return INVALID;
-            argument = path;
-            program = fs_find(cwd, fs_directory(program) ? "/system/files" : "/system/editor");
+            size_t n = length(path);
+            bool project = !fs_directory(program) && n >= 3 && equal(path + n - 3, ".hx");
+            if (project) {
+                if (n + 2 > sizeof project_path) return INVALID;
+                project_path[0] = '\n';
+                for (size_t i = 0; i <= n; ++i) project_path[i + 1] = path[i];
+                argument = project_path;
+            } else argument = path;
+            program = fs_find(cwd, fs_directory(program) ? "/system/files" :
+                              project ? "/system/compiler" : "/system/editor");
             if (!program) return MISSING;
         }
         unsigned status = 0;
@@ -88,13 +126,23 @@ static unsigned dimension(const char **text) {
     return n;
 }
 
+static enum result display_result(enum result result) {
+    if (result != OK) output("Display setting applied but not saved. ");
+    return result;
+}
+
 static enum result resolution(const char *spec) {
-    if (spec && equal(spec, "save"))
-        return fs_set_preferences((struct preferences){console_width(), console_height()});
+    struct preferences saved = fs_preferences();
+    if (spec && equal(spec, "save")) {
+        saved.width = console_width();
+        saved.height = console_height();
+        return fs_set_preferences(saved);
+    }
     if (spec && equal(spec, "reset")) {
         if (!console_default()) return IO_ERROR;
-        if (!fs_preferences().width) return OK;
-        return fs_set_preferences((struct preferences){0});
+        if (!saved.width) return OK;
+        saved.width = saved.height = 0;
+        return display_result(fs_set_preferences(saved));
     }
     if (spec) {
         unsigned width = dimension(&spec);
@@ -102,7 +150,12 @@ static enum result resolution(const char *spec) {
         ++spec;
         unsigned height = dimension(&spec);
         if (!height || *spec) return INVALID;
-        if (!console_resize(width, height)) output("Unsupported resolution\n");
+        enum result result = set_resolution(width, height);
+        if (result == INVALID) {
+            output("Unsupported resolution\n");
+            return OK;
+        }
+        return display_result(result);
     } else {
         number(console_width());
         output("x");
@@ -110,6 +163,37 @@ static enum result resolution(const char *spec) {
         output("\n");
     }
     return OK;
+}
+
+static enum result text_size(const char *spec) {
+    unsigned requested = console_requested_size();
+    if (!spec) {
+        number(console_text_size());
+        output(" px");
+        if (!requested) output(" (auto)");
+        else if (requested != console_text_size()) {
+            output(" (requested ");
+            number(requested);
+            output(")");
+        }
+        output(", range 8-");
+        number(console_text_limit());
+        output("\n");
+        return OK;
+    }
+    struct preferences saved = fs_preferences();
+    if (equal(spec, "save")) {
+        saved.text_size = requested;
+        return fs_set_preferences(saved);
+    }
+    unsigned pixels = 0;
+    if (!equal(spec, "auto") && !equal(spec, "reset")) {
+        pixels = dimension(&spec);
+        if (*spec || pixels < 8 || pixels > console_text_limit()) return INVALID;
+    }
+    enum result result = set_text_size(pixels);
+    if (console_requested_size() != pixels) return result;
+    return display_result(result);
 }
 
 static enum result execute(char *line) {
@@ -127,9 +211,23 @@ static enum result execute(char *line) {
     }
     if (!count) return OK;
     const char *cmd = arg[0];
-    if (equal(cmd, "clear") && count == 1) clear();
-    else if ((equal(cmd, "res") || equal(cmd, "resolution")) && count <= 2)
+    if (equal(cmd, "help") && count == 1) {
+        for (size_t i = 0; i < sizeof commands / sizeof *commands; ++i) {
+            if (!commands[i].help_suffix) continue;
+            output(commands[i].name);
+            output(commands[i].help_suffix);
+            output("\n");
+        }
+    } else if ((equal(cmd, "clear") || equal(cmd, "cl")) && count == 1) clear();
+    else if ((equal(cmd, "shutdown") || equal(cmd, "sd")) && count == 1) {
+        machine_shutdown();
+        output("Shutdown unavailable\n");
+    } else if ((equal(cmd, "restart") || equal(cmd, "rs")) && count == 1) machine_restart();
+    else if (equal(cmd, "options") && count == 1) return run("options", NULL);
+    else if (equal(cmd, "res") && count <= 2)
         return resolution(count == 2 ? arg[1] : NULL);
+    else if (equal(cmd, "textsize") && count <= 2)
+        return text_size(count == 2 ? arg[1] : NULL);
     else if (equal(cmd, "op") && (count == 2 || count == 3))
         return run(arg[1], count == 3 ? arg[2] : NULL);
     else if (equal(cmd, "mem") && count == 1) {
@@ -137,10 +235,15 @@ static enum result execute(char *line) {
         output(" KiB free\n");
     } else if (equal(cmd, "pwd") && count == 1) pwd();
     else if (equal(cmd, "ls") && count <= 2) {
-        struct node *dir = count == 1 ? cwd : fs_find(cwd, arg[1]);
+        const char *path = count == 2 ? arg[1] : NULL;
+        bool tools = path && equal(path, "/tl");
+        bool programs = path && equal(path, "/pgm");
+        if (tools || programs) path = "/system";
+        struct node *dir = path ? fs_find(cwd, path) : cwd;
         if (!dir) return MISSING;
         if (!fs_directory(dir)) return NOT_DIR;
         for (struct node *n = fs_first(dir); n; n = fs_next(n)) {
+            if ((tools || programs) && (!fs_program(n) || fs_tool(n) != tools)) continue;
             output(fs_name(n));
             output(fs_directory(n) ? "/\n" : "\n");
         }
@@ -185,16 +288,17 @@ static enum result execute(char *line) {
     else if (equal(cmd, "rm") && count == 2) return fs_remove(cwd, arg[1]);
     else {
         for (size_t i = 0; i < sizeof commands / sizeof *commands; ++i)
-            if (equal(cmd, commands[i])) return INVALID;
+            if (equal(cmd, commands[i].name)) return INVALID;
         output("Unknown command\n");
     }
     return OK;
 }
 
-enum { LINE_BYTES = PAGE_SIZE, VISIBLE = COLS - 2 };
+enum { LINE_BYTES = PAGE_SIZE };
 
 static bool read_line(char *line) {
     static char previous[LINE_BYTES];
+    const size_t visible = console_columns() - 2;
     size_t pos = 0, size = 0, drawn = 0, offset = 0;
     int completion = -1;
     const int total = sizeof commands / sizeof *commands;
@@ -203,9 +307,9 @@ static bool read_line(char *line) {
     for (;;) {
         unsigned y = cursor_row();
         if (pos < offset) offset = pos;
-        if (pos >= offset + VISIBLE) offset = pos - VISIBLE + 1;
+        if (pos >= offset + visible) offset = pos - visible + 1;
         size_t shown = size - offset;
-        if (shown > VISIBLE) shown = VISIBLE;
+        if (shown > visible) shown = visible;
         for (size_t i = 0; i < shown || i < drawn; ++i)
             cell(i + 2, y, i < shown ? line[offset + i] : ' ', false);
         drawn = shown;
@@ -232,7 +336,7 @@ static bool read_line(char *line) {
             if (completion < 0 && size) continue;
             if (completion < 0) completion = key == '\t' ? 0 : total - 1;
             else completion = (completion + (key == '\t' ? 1 : total - 1)) % total;
-            copy(line, commands[completion]);
+            copy(line, commands[completion].name);
             size = pos = length(line);
         } else if (key == HOME || key == 1) pos = 0;
         else if (key == END || key == 5) pos = size;

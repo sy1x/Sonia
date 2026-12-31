@@ -7,7 +7,7 @@
 #define FS_TEXT_MAX (UINT16_MAX - 1u)
 
 struct preferences {
-    uint16_t width, height;
+    uint16_t width, height, text_size;
 };
 
 struct node;
@@ -38,9 +38,10 @@ struct file_info fs_info(struct node *node);
 enum result fs_copy(struct node *cwd, const char *from, const char *to);
 enum result fs_move(struct node *cwd, const char *from, const char *to);
 enum result fs_remove(struct node *cwd, const char *path);
-bool fs_publish(const char *name, void *data, size_t size);
+bool fs_publish(const char *name, void *data, size_t size, bool tool);
 const unsigned char *fs_image(struct node *node, size_t *size);
 enum result fs_replace_open(struct node *cwd, const char *path, struct file **out);
 bool fs_program(struct node *node);
+bool fs_tool(struct node *node);
 struct preferences fs_preferences(void);
 enum result fs_set_preferences(struct preferences value);

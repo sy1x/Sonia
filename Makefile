@@ -17,9 +17,11 @@ SOURCES := kernel/arch/x86_64/ata.c \
            kernel/arch/x86_64/exceptions.c \
            kernel/arch/x86_64/keyboard.c \
            kernel/arch/x86_64/paging.c \
+           kernel/arch/x86_64/power.c \
            kernel/arch/x86_64/video.c \
            kernel/arch/x86_64/serial.c \
            kernel/boot/limine.c \
+           kernel/console/settings.c \
            kernel/console/terminal.c \
            kernel/fs/volume.c \
            kernel/fs/ramfs.c \
@@ -58,7 +60,7 @@ $(BUILD)/%.o: %.S Makefile
 $(BUILD)/sonia.elf: $(OBJECTS) boot/kernel.ld
 	$(LD) -nostdlib -static -z max-page-size=4096 -T boot/kernel.ld $(OBJECTS) -o $@
 
-APPS := $(addprefix $(BUILD)/apps/,editor files compiler browser)
+APPS := $(addprefix $(BUILD)/apps/,editor files compiler browser options)
 APP_FLAGS := --target=x86_64-unknown-none-elf -mgeneral-regs-only -ffreestanding \
              -fno-stack-protector -fno-pic -std=c17 -O2 -Wall -Wextra -Werror -Iinclude
 
@@ -79,14 +81,16 @@ $(APPS): %: %.o $(BUILD)/apps/ui.o $(BUILD)/apps/start.o
 
 MODULES ?=
 # The memory diagnostics exercise an untouched heap before module publication.
-BOOT_MODULES := $(if $(CASE),,$(APPS) $(MODULES))
+BOOT_TOOLS := $(if $(CASE),,$(APPS))
+BOOT_PROGRAMS := $(if $(CASE),,$(MODULES))
+TOOL_ARGS := $(foreach app,$(BOOT_TOOLS),--tool $(app))
 # Removing a module changes the image even if every remaining input is older.
-$(IMAGE): $(BUILD)/sonia.elf vendor/limine/BOOTX64.EFI boot/limine.conf tools/image.py $(BOOT_MODULES) FORCE
-	$(PYTHON) tools/image.py $< $@ $(BOOT_MODULES)
+$(IMAGE): $(BUILD)/sonia.elf vendor/limine/BOOTX64.EFI boot/limine.conf tools/image.py $(BOOT_TOOLS) $(BOOT_PROGRAMS) FORCE
+	$(PYTHON) tools/image.py $(TOOL_ARGS) -- $< $@ $(BOOT_PROGRAMS)
 
 run: $(IMAGE)
 	$(PYTHON) tools/volume.py .sonia/user.img
-	$(VM) -drive file=.sonia/user.img,format=raw,if=none,id=userdisk \
+	$(subst -no-reboot,,$(VM)) -drive file=.sonia/user.img,format=raw,if=none,id=userdisk \
 	      -device ide-hd,drive=userdisk,bus=ide.1,unit=0,serial=SONIA-USER -serial $(SERIAL)
 
 reproducible: $(IMAGE)
@@ -164,7 +168,7 @@ $(FIXTURES): $(PROC_DIR)/fixture.o
 	$(LD) -nostdlib -static -z max-page-size=4096 -e $(if $(filter check,$(@F)),_start,$(@F)) $< -o $@
 
 .PHONY: process-test
-process-test: $(FIXTURES) $(BUILD)/sonia.elf
+process-test: $(FIXTURES) $(BUILD)/sonia.elf $(BOOT_TOOLS)
 	$(PYTHON) tests/process/images.py $(PROC_DIR)
-	$(PYTHON) tools/image.py $(BUILD)/sonia.elf $(PROC_DIR)/sonia.img $(FIXTURES) $(INVALID)
+	$(PYTHON) tools/image.py $(TOOL_ARGS) -- $(BUILD)/sonia.elf $(PROC_DIR)/sonia.img $(FIXTURES) $(INVALID)
 	$(PYTHON) tests/boot.py $(PROC_DIR) process $(subst file=$(IMAGE),file=$(PROC_DIR)/sonia.img,$(VM))

@@ -1,9 +1,16 @@
 """Construct a deterministic MBR disk with one FAT16 EFI system partition."""
+import argparse
 import pathlib
 import re
 import struct
 import tempfile
-import sys
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--tool', action='append', default=[], type=pathlib.Path)
+parser.add_argument('kernel', type=pathlib.Path)
+parser.add_argument('target', type=pathlib.Path)
+parser.add_argument('programs', nargs='*', type=pathlib.Path)
+args = parser.parse_args()
 
 sector = 512
 start = 2048
@@ -62,15 +69,17 @@ _, boot = directory(efi, 'BOOT', efi_id)
 install(boot, 2, 'BOOTX64 EFI', 'vendor/limine/BOOTX64.EFI')
 config = pathlib.Path('boot/limine.conf').read_bytes()
 names = set()
-for index, argument in enumerate(sys.argv[3:], 4):
-    name = pathlib.Path(argument).name
+for index, path in enumerate(args.tool + args.programs, 4):
+    name = path.name
     if index >= 512 or name in names or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}', name):
         raise ValueError(f'Invalid or duplicate module name: {name}')
     names.add(name)
-    if not pathlib.Path(argument).stat().st_size:
+    if not path.stat().st_size:
         raise ValueError('Empty module')
-    install(root, index, f'M{index:07d}ELF', argument)
-    config += f'    module_path: boot():/M{index:07d}.ELF\n    module_string: {name}\n'.encode()
+    install(root, index, f'M{index:07d}ELF', path)
+    # A leading plus marks a bundled tool and cannot occur in a module basename.
+    module_string = '+' + name if index - 4 < len(args.tool) else name
+    config += f'    module_path: boot():/M{index:07d}.ELF\n    module_string: {module_string}\n'.encode()
 install(root, 2, 'LIMINE  CNF', config)
 # limine.conf requires a VFAT long name (four-letter extension).
 checksum = 0
@@ -79,9 +88,9 @@ for byte in root[64:75]:
 name = 'limine.conf\0\uffff'.encode('utf-16le')
 struct.pack_into('<B10sBBB12sH4s', root, 32, 0x41, name[:10], 15, 0,
                  checksum, name[10:22], 0, name[22:])
-install(root, 3, 'SONIA   ELF', sys.argv[1])
+install(root, 3, 'SONIA   ELF', args.kernel)
 esp[129 * sector:257 * sector] = fat
-target = pathlib.Path(sys.argv[2])
+target = args.target
 if not target.exists() or target.read_bytes() != disk:
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
         output.write(disk)

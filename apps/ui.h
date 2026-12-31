@@ -3,8 +3,8 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-enum { WIDTH = 80, LIMIT = SONIA_PATH_BYTES };
-extern unsigned height;
+enum { LIMIT = SONIA_PATH_BYTES };
+extern unsigned width, height;
 enum { LEFT = 256, RIGHT, UP, DOWN, HOME, END, DELETE_KEY, BACK_TAB, OVERFLOW };
 #define CTRL(letter) ((letter) - 'a' + 1)
 
@@ -25,6 +25,7 @@ void reset(void);
 void *workspace(size_t bytes);
 void highlight(unsigned row, unsigned x, size_t count);
 int key(void);
+int shift_key(void);
 void cursor(unsigned x, unsigned y);
 void line(unsigned row, const char *prefix, const char *text, size_t size, bool inverse);
 void status(const char *message);

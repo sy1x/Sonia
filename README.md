@@ -24,8 +24,14 @@ and the boot image. Use the QEMU window for input. Close it to stop the VM.
 ### Display
 
 Sonia requests **1280×720** at boot. The default grid is 80 columns by
-45 rows, with square 16×16 pixel cells. To change the QEMU display, type
-a command at the Sonia prompt.
+45 rows, with square 16×16 pixel cells.
+
+Open **Options** with `options`, `op options` or by selecting
+`/system/options` in Files. Up and Down select Resolution or Text size.
+Left and Right change the value immediately. Home on Text size restores
+automatic sizing. Escape returns to the shell.
+
+The shell also accepts custom resolutions.
 
 ```text
 res
@@ -34,18 +40,28 @@ res 1280x720
 res 1920x1080
 ```
 
-`res` alone prints the current pixel dimensions. `resolution` is an alias.
+`res` alone prints the current pixel dimensions.
 Use a width divisible by eight, at least 640×400 and within the virtual
-adapter's limits. A successful change clears the terminal. Try a mode
-before running `res save` to keep it across restarts. Unsaved changes
-last until shutdown. Run `res reset` to restore the boot mode and clear
-the saved setting. Saving requires writable `/user` storage. An unavailable
-mode or damaged setting leaves the boot display in place.
+adapter's limits. A successful change clears the terminal. Sonia saves
+resolution and text size automatically on the persistent `/user` volume
+and restores both at boot. If saving fails, the shell reports the error
+and the change applies only to the current session. Run `res reset` to
+restore the boot resolution while keeping your text size.
 
-Use 1920×1080 for 24×24 cells or 1280×720 for 16×16
-cells. Both use whole-number bitmap scaling. Other sizes may have slightly
-uneven stroke widths. The grid always has 80 columns and adapts its row
-count to fit the screen.
+#### Text size
+
+Type `textsize` to see the current cell size and allowed range. At
+1280×720 the range is 8–28 pixels. Try `textsize 20` for larger text
+or `textsize 12` for smaller text. The screen clears and the shell and
+apps adjust their rows and columns without changing the resolution.
+Multiples of eight give the most even bitmap strokes.
+
+If a lower resolution cannot fit at least 40 columns and
+25 rows, Sonia temporarily reduces the size to fit. Returning to a larger
+mode restores your requested size.
+
+Both `textsize auto` and `textsize reset` restore the original 80-column
+layout and clear the saved size without changing the resolution.
 
 ### Storage
 
@@ -66,7 +82,7 @@ empty volume, move the existing image to a backup path and run
 `make run` again. Do not use physical disks or store irreplaceable data.
 **Back up an existing `.sonia/user.img` with QEMU stopped before upgrading.**
 New disks use volume v3. Sonia can boot v1 and v2 images unchanged.
-The first successful persistent change, including `res save`, converts
+The first successful persistent change, including a display adjustment, converts
 the live tree to v3. Do not open the upgraded image with an older kernel.
 It can see stale data or reject the volume. To downgrade, restore the pre-upgrade
 backup with QEMU stopped.
@@ -100,6 +116,8 @@ around an argument containing spaces. Quotes do not nest and have no escapes.
 | Command | Action |
 | --- | --- |
 | `ls [path]` | List a directory |
+| `ls /pgm` | List programs packaged through `MODULES` |
+| `ls /tl` | List preloaded tools |
 | `pwd`, `cd path` | Print or change the working directory |
 | `mkdir path` | Create a directory |
 | `write path "text"` | Create or replace a text file |
@@ -109,10 +127,19 @@ around an argument containing spaces. Quotes do not nest and have no escapes.
 | `mv old new` | Move or rename to an unused full destination path |
 | `rm path` | Remove a file or empty directory |
 | `op path` | Open a text file, browse a directory or run a program |
+| `options` | Open display settings |
 | `res [WIDTHxHEIGHT]` | Show or change the display resolution |
+| `textsize [PIXELS\|auto]` | Show the size and range, choose a pixel size or use automatic sizing |
+| `textsize save`, `textsize reset` | Remember the size or restore automatic sizing and clear the preference |
 | `res save`, `res reset` | Remember the current resolution or return to the boot default |
 | `mem` | Show free allocator memory |
-| `clear` | Clear the display |
+| `help` | List shell commands and their argument syntax |
+| `clear`, `cl` | Clear the display |
+| `shutdown`, `sd` | Power off the QEMU guest |
+| `restart`, `rs` | Reboot the QEMU guest |
+
+`/pgm` and `/tl` are filters for `ls`. Use `/system` paths to open the listed
+programs and tools.
 
 Left and Right move the cursor. Home and End or Ctrl+A and Ctrl+E jump to
 the ends. Backspace and Delete remove characters. Up recalls the last line.
@@ -121,7 +148,7 @@ from an empty prompt. Enter submits.
 
 ## Foreground programs
 
-Editor, Files, Compiler and Browser are independent foreground programs.
+Editor, Files, Compiler, Browser and Options are independent foreground programs.
 Escape closes each program or cancels the active prompt. Ctrl+C forces an immediate exit and can discard
 unsaved work. Use Escape to get the normal discard prompt in Editor or Compiler.
 
@@ -130,13 +157,14 @@ op editor
 op editor "notes for today"
 op files
 op compiler
-op compiler "source file"
+op compiler "source file.hx"
 op browser
+op options
 op /user
 op "/user/notes for today"
 ```
 
-The four short program names select the system programs. Use an
+The five short program names select the system programs. Use an
 explicit relative path such as `./editor` for a document with that name.
 `op files path` opens a directory. `op editor path` can start a new file
 at a missing path. A new file is created on the first successful save.
@@ -198,12 +226,50 @@ the shell. Only Y confirms deletion, replacement or discarding changes.
 
 ### Compiler
 
-`op compiler [path]` opens the source editing interface. It shares Editor's
-keys, file limits and save behavior. The status line shows the one-based
-line and column. Use Ctrl+O to open an existing source document or Ctrl+S
-to name and save a new one. No language, syntax, build command, output
-format or compilation result is defined. Opening a text path directly
-with `op` still selects Editor.
+`op compiler [path]` opens a Sonia project. Each tab has its own source and
+represents a screen or menu. Projects start with a single tab named `Main`.
+Press Tab to name and open a second tab. With multiple tabs, Tab and
+Shift+Tab cycle forward and backward. Ctrl+T indents source.
+
+Add a navigation button on its own source line.
+
+```text
+tab(["Settings"])("Open settings")
+```
+
+`tab([Settings])("Open settings")` also works. Press Ctrl+P to preview the
+current tab. Preview highlights buttons and displays other source lines as
+text. Use Up and Down to select a line, Enter to open the selected button's
+target, and Escape or Ctrl+P to return to the editor.
+
+Use `/!(flicker)/` to make text flash in preview. The text between the
+slashes and `(flicker)` can contain multiple characters, and the same syntax
+works inside a navigation button's label.
+
+Tap Shift on its own to open the console at the bottom of the screen.
+
+| Command | Action |
+| --- | --- |
+| `tab mk "Settings"` | Create and open a tab |
+| `tab rm "Settings"` | Remove a tab and its source |
+| `tab "Settings"` | Switch to a tab |
+| `sts new "Open settings"` | Open the shortcut maker |
+| `sts "Open settings"` | Run a shortcut |
+| `sts rm "Open settings"` | Remove a shortcut |
+
+In the shortcut maker, enter one console command per line. Ctrl+S keeps the
+shortcut and Escape cancels. Running a shortcut executes its commands in
+order and stops at the first error.
+
+In the editor, Ctrl+S saves the entire project and Ctrl+O opens a saved
+project or an existing text file. A text file opens in `Main`. Compiler
+adds `.hx` when saving a name without that extension. Existing files without
+the extension can be opened in Compiler and are saved to a new `.hx` file.
+Use `op project.hx` to run a saved project, or `op compiler project.hx`
+to edit it. In a running project, use Up and Down to select a navigation
+button, Enter to follow it, and Escape to close the project. Projects
+support up to 16 tabs and 16 shortcuts, with names up to 24 characters.
+A saved project must fit within Sonia's 65,534-byte text-file limit.
 
 ### Browser
 
@@ -231,7 +297,7 @@ access to the terminal and writable files, including persistent user data.
   QEMU memory and exception cases. Each memory diagnostic
   deliberately faults. Its serial log stays in `build/fault-N/serial.log`.
   The ordinary guest log and prompt capture stay in `build/boot-normal/`.
-- `make -j4 apps-test` drives all four programs through QEMU's keyboard,
+- `make -j4 apps-test` drives all five programs through QEMU's keyboard,
   checks square glyphs and selection highlighting, changes resolutions
   and reopens documents after a cold restart on a disposable volume.
 - `make -j4 copy-test` checks shell and Files copies, storage accounting,

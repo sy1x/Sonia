@@ -13,6 +13,8 @@ vm = sys.argv[3:]
 
 def boot(mode, path=None, diagnostic=False, fault=None, read_rate=None):
     args = vm.copy()
+    if mode == 'normal' and '-no-reboot' in args:
+        args.remove('-no-reboot')  # The shell test expects real reboots.
     if diagnostic:
         args = [arg.replace(f'{folder}/sonia.img', f'{folder}/storage/sonia.img')
                 for arg in args]

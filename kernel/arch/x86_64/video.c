@@ -1,5 +1,6 @@
 #include "video.h"
 #include "machine.h"
+#include "io.h"
 
 // QEMU standard VGA exposes the Bochs display interface on 0x1ce/0x1cf.
 enum { ID, XRES, YRES, BPP, ENABLE, BANK, VIRTUAL_WIDTH, VIRTUAL_HEIGHT,
@@ -8,35 +9,23 @@ enum { LINEAR = 0x41, GET_CAPS = 2 };
 
 static size_t aperture;
 
-static void write16(uint16_t port, uint16_t value) {
-    __asm__ volatile("outw %0, %1" :: "a"(value), "Nd"(port));
-}
-
 static uint16_t reg(unsigned index) {
     uint16_t value;
-    write16(0x1ce, index);
+    out16(0x1ce, index);
     __asm__ volatile("inw %1, %0" : "=a"(value) : "Nd"((uint16_t)0x1cf));
     return value;
 }
 
 static void set(unsigned index, uint16_t value) {
-    write16(0x1ce, index);
-    write16(0x1cf, value);
-}
-
-static uint32_t pci(unsigned slot, unsigned offset) {
-    uint32_t value;
-    uint32_t address = 0x80000000u | (slot << 11) | offset;
-    __asm__ volatile("outl %0, %1" :: "a"(address), "d"((uint16_t)0xcf8));
-    __asm__ volatile("inl %1, %0" : "=a"(value) : "d"((uint16_t)0xcfc));
-    return value;
+    out16(0x1ce, index);
+    out16(0x1cf, value);
 }
 
 size_t video_probe(uintptr_t physical, size_t visible) {
     // Extend the mapping only for a matching bus-0 framebuffer BAR.
     for (unsigned slot = 0; slot < 32; ++slot) {
-        if (pci(slot, 0) != 0x11111234u) continue;
-        uint32_t bar = pci(slot, 0x10);
+        if (pci_bus0_read32(slot, 0, 0) != 0x11111234u) continue;
+        uint32_t bar = pci_bus0_read32(slot, 0, 0x10);
         if ((bar & 7) || (bar & ~15u) != physical) continue;
         uint16_t id = reg(ID);
         if (id < 0xb0c0 || id > 0xb0c5 || reg(BPP) != 32) continue;

@@ -121,7 +121,7 @@ static void files_test(void) {
     memcpy(disk[0] + 24, &checksum, sizeof checksum);
     assert(fs_mount(&device) == OK);
     assert(!fs_preferences().width);
-    assert(fs_set_preferences((struct preferences){1024, 768}) == OK);
+    assert(fs_set_preferences((struct preferences){1024, 768, 0}) == OK);
     assert(fs_preferences().width == 1024);
     struct node *home = fs_find(fs_root(), "/user");
     size_t available = pages_free();
@@ -211,6 +211,13 @@ static void console_test(void) {
     assert(cursor_row() == 49 && pixels[0][8] == 0xffffff && pixels[8][8] == 0);
     clear();
     assert(cursor_row() == 0 && pixels[0][8] == 0);
+    assert(console_set_text_size(16));
+    assert(console_columns() == 40 && console_rows() == 25);
+    position(39, 24);
+    output("x");
+    assert(cursor_column() == 0 && cursor_row() == 24);
+    assert(pixels[399][640] == 0);
+    assert(console_set_text_size(0) && console_columns() == 80);
 }
 
 int main(void) {

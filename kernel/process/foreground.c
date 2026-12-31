@@ -2,6 +2,7 @@
 #include "process.h"
 #include "console.h"
 #include "fs.h"
+#include "settings.h"
 #include "heap.h"
 #include "machine.h"
 #include "pages.h"
@@ -16,6 +17,7 @@ struct descriptor {
 
 static struct descriptor *files;
 static struct node *directory;
+static bool options;
 static uintptr_t heap_end;
 static long next_id;
 static const char *argument;
@@ -38,6 +40,7 @@ enum launch_result launch(struct node *cwd, struct node *program, const char *ar
         }
     }
     directory = cwd;
+    options = fs_tool(program) && program == fs_find(cwd, "/system/options");
     argument = arg ? arg : "";
     heap_end = HEAP_BASE;
     next_id = 1;
@@ -225,16 +228,36 @@ long system_call(uint64_t number, uintptr_t a, uintptr_t b, uintptr_t c) {
     case SONIA_SAVE:
     case SONIA_LAUNCH: return path_call(number, a, b, c);
     case SONIA_EXIT: user_leave(a & 255);
-    case SONIA_KEY: return keyboard_read();
+    case SONIA_KEY: {
+        int key;
+        do key = a & SONIA_KEY_TIMED ? keyboard_read_timed() : keyboard_read();
+        while (key == SONIA_SHIFT_TAP && !(a & SONIA_KEY_SHIFT_TAP));
+        return key;
+    }
     case SONIA_HEAP: return resize(a);
+    case SONIA_DISPLAY: {
+        if (!options) return SONIA_DENIED;
+        if (a == SONIA_DISPLAY_GET) {
+            struct sonia_display *info = (void *)b;
+            if (!user_buffer(b, sizeof *info, true)) return SONIA_ADDRESS;
+            *info = (struct sonia_display){console_width(), console_height(),
+                console_text_size(), console_requested_size(), console_text_limit()};
+            return 0;
+        }
+        if (b > UINT16_MAX || c > UINT16_MAX) return SONIA_INVALID;
+        if (a == SONIA_DISPLAY_MODE) return file_error(set_resolution(b, c));
+        if (a == SONIA_DISPLAY_TEXT) return file_error(set_text_size(b));
+        return SONIA_INVALID;
+    }
+    case SONIA_COLUMNS: return console_columns();
     case SONIA_ROWS: return console_rows();
     case SONIA_CLEAR: clear(); return 0;
     case SONIA_POSITION:
-        if (a >= COLS || b >= console_rows()) return SONIA_INVALID;
+        if (a >= console_columns() || b >= console_rows()) return SONIA_INVALID;
         position(a, b);
         return 0;
     case SONIA_CELL:
-        if (a >= COLS || b >= console_rows() || (c & ~0x17ful)) return SONIA_INVALID;
+        if (a >= console_columns() || b >= console_rows() || (c & ~0x17ful)) return SONIA_INVALID;
         cell(a, b, c & 127, c & 256);
         return 0;
     case SONIA_PRINT:

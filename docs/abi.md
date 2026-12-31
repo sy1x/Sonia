@@ -45,7 +45,7 @@ unused arguments. No host system call numbers or handles are accepted.
 | ---: | --- | --- | --- | --- | --- |
 | 0 | EXIT | Status | | | Returns to shell with low 8 bits |
 | 1 | PRINT | Text pointer | Byte count | | Bytes printed |
-| 2 | KEY | | | | Next decoded key, blocking |
+| 2 | KEY | Flags (0 by default) | | | Next decoded key, blocking |
 | 3 | HEAP | Desired total bytes | | | Base address |
 | 4 | OPEN | Path pointer | Byte count | Mode | Positive descriptor |
 | 5 | READ | Descriptor | Destination | Capacity | Bytes copied, zero at EOF |
@@ -66,6 +66,8 @@ unused arguments. No host system call numbers or handles are accepted.
 | 20 | ROWS | | | | Current terminal height in character rows |
 | 21 | COPY | Source path | Byte count | Destination value pointer | Zero |
 | 22 | STAT | Path pointer | Byte count | Info pointer | Entry kind |
+| 23 | COLUMNS | | | | Current terminal width in character cells |
+| 24 | DISPLAY | Operation | Output pointer, width or text size | Height for mode changes | Zero on success |
 
 PRINT, OPEN and WRITE take explicit lengths of up to 4095 bytes, excluding
 the terminator. Embedded NUL bytes are invalid. READ accepts at most 4096
@@ -140,14 +142,20 @@ HEAP rounds up to pages, zeroes newly mapped pages and revokes released
 pages. Shrinking within a page retains its bytes. Size zero releases the
 whole heap. Failed growth leaves existing mappings intact.
 
-Coordinates are zero-based. The terminal has 80 columns and at least 25
-rows. Query ROWS at startup to locate the last row. The shell owns display
-mode changes, so the geometry stays fixed during a foreground invocation.
+Coordinates are zero-based. The terminal has at least 40 columns and 25
+rows. Query COLUMNS and ROWS at startup. Geometry stays fixed during a foreground
+invocation except for the built-in Options tool. Only that tool can call
+DISPLAY. GET fills a writable `struct sonia_display`, MODE applies width
+and height, and TEXT applies a pixel size or zero for automatic sizing.
+Changes take effect before persistence, so the tool queries the display
+again even after a storage error.
 The default 1280×720 display has 45 rows. CELL takes a 7-bit ASCII
 value with bit 8 set for inverse display. KEY returns ASCII including
 Enter (10), Escape (27) and Backspace (8). Values 256 through 264 denote
 Left, Right, Up, Down, Home, End, Delete, Shift+Tab and overflow
-respectively. Ctrl+C terminates the foreground
+respectively. Set bit 0 of KEY's flags to receive 265 when Shift is
+pressed and released on its own. Set bit 1 to return 0 after approximately
+half a second when no key arrives. Ctrl+C terminates the foreground
 program. There is no mouse or background event loop.
 
 | Return | Meaning |
